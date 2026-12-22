@@ -32,6 +32,7 @@
 # With --login CODE (`... | sh -s -- --login CODE`, the line notarb.com's Add Server window shows), NotArb is installed, then
 # `notarb login CODE` logs this server in and starts it (notarb-pub #77). Where this very build is installed already, no build is
 # downloaded; where an older one is, it updates itself (`notarb update`, its own checked path), then logs in. Not with --switch.
+# With --details, anywhere on the line, it also says what it leaves out: the build, where it went, what was compared.
 # On a machine that has the Java NotArb, not switched, neither line installs anything: the checked build is asked first
 # (`notarb login --check`), and says how to switch that one (#162, #165).
 
@@ -43,7 +44,7 @@ NOTARB_BRANCH="master"
 # SETTING: ours (#168): a list and a build are each one redirect away on GitHub; two more are followed, should it add one
 NOTARB_HOPS=3
 # SETTING: words that are options here or of `notarb update`, so no track's name (release::Track), set here alone
-NOTARB_OPTION_WORDS="check from help link login switch version yes"
+NOTARB_OPTION_WORDS="check details from help link login switch version yes"
 # SETTING: the address people and AIs install from, set here alone: every text of NotArb's that gives it reads this line at its build
 # (release::INSTALL_AT, notarb-pub #158). /unix is this script and /windows install.ps1: each one redirect to its file in NOTARB_BASE
 NOTARB_INSTALL_AT="https://install.notarb.com"
@@ -53,7 +54,7 @@ NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad6
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
 # notarb-pub #25)
-NOTARB_MIN_SEQ=2
+NOTARB_MIN_SEQ=3
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
@@ -61,13 +62,49 @@ NOTARB_MAX_MANIFEST=65536
 NOTARB_MIN_GLIBC=2.24
 NOTARB_MARK="# added by the NotArb installer"
 
+# One line of the screen, or an empty one; all of it goes to stderr.
 say() {
-    printf 'notarb install: %s\n' "$*" >&2
+    printf '%s\n' "${1:+  $1}" >&2
 }
 
+# A step that is done: a tick where this terminal shows UTF-8, else "ok"; green at a terminal, unless NO_COLOR is set. The same as notarb's
+# own (screen.rs).
+ticked() {
+    mark=ok
+    if [ -t 2 ]; then
+        case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) mark="✓" ;; esac
+        [ "$mark" = ok ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = dumb ] || mark=$(printf '\033[32m%s\033[0m' "$mark")
+    fi
+    say "$mark $1"
+}
+
+# A step while it runs: one line, rewritten in place, at a terminal alone. A step that fails stays above what `die` says.
+step() {
+    [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] || return 0
+    printf '\r\033[K  %s' "$1" >&2
+    stepped=1
+}
+# $1: what ends the line of the step; without it the line is cleared
+unstep() {
+    [ -z "${stepped:-}" ] || printf '%b' "${1:-\\r\\033[K}" >&2
+    stepped=""
+}
+
+# Ends the install: what went wrong, what to do, and the technical reason last.
 die() {
-    say "$*"
+    unstep '\n'
+    for part_ in "$1" "${2:-}" "${3:+Details: $3}"; do
+        [ -n "$part_" ] || continue
+        say ""
+        printf '%s\n' "$part_" | sed 's/^./  &/' >&2
+    done
     exit 1
+}
+
+# A download that failed a check. $1: the sentence's end; $2: the reason; $3: what to do, when it is not the usual.
+refuse() {
+    die "The download was refused: $1.
+Nothing was installed." "${3:-Try again later. If it is refused again, do not install it by hand.}" "$2"
 }
 
 # The OS's name in the release list, from `uname -s`.
@@ -307,26 +344,29 @@ pick_verifier() {
     return 1
 }
 
+# What check_list says of a list the publish key did not sign (release::UNSIGNED).
+NOTARB_UNSIGNED="the release list's signature does not hold"
+
 # Checks the release list $1 as notarb checks it, with the Ed25519 check $2, in the folder $3: plain text in one form, the publish
 # key's signature on every line above the last, the format's first line. Then its signed lines are $3/signed, the only text of the
 # list read after this. Says why it refuses.
 check_list() {
     if [ "$(LC_ALL=C tr -d '\n -~' <"$1" | wc -c | tr -d ' ')" != 0 ] || [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
-        say "the release list is not plain text in its one canonical form"
+        echo >&2 "the release list is not plain text in its one canonical form"
         return 1
     fi
     list_sig=$(sed -n '$s/^sig \([0-9a-f]\{128\}\)$/\1/p' "$1")
     [ -n "$list_sig" ] || {
-        say "the release list's last line is not its signature"
+        echo >&2 "the release list's last line is not its signature"
         return 1
     }
     sed '$d' "$1" >"$3/signed"
     "$2" "$NOTARB_PUBLISH_KEY" "$list_sig" "$3/signed" "$3" || {
-        say "the release list's signature does not hold"
+        echo >&2 "$NOTARB_UNSIGNED"
         return 1
     }
     [ "$(sed -n 1p "$3/signed")" = notarb-release-v2 ] || {
-        say "not notarb's release list of this format"
+        echo >&2 "not notarb's release list of this format"
         return 1
     }
 }
@@ -354,6 +394,12 @@ not_there() {
     code=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSL --max-redirs "$NOTARB_HOPS" --max-time 30 --max-filesize "$NOTARB_MAX_MANIFEST" -o "$2" -w '%{http_code}' "$1" 2>/dev/null) && [ "$code" = 404 ]
 }
 
+# Ends the install where $1 could not be fetched; curl's own words are in $tmp/why.
+not_fetched() {
+    die "NotArb could not be downloaded. Nothing was installed." "Check this machine's internet connection, then run the line again.
+If GitHub is down, www.githubstatus.com says so." "$1$(sed 's/^/, /' "$tmp/why" | tr -d '\n')"
+}
+
 # The commit of NOTARB_BRANCH in the file $1, git's list of the repository's branches and tags: its one line "<4 hex: its length><40
 # hex> refs/heads/<branch>" (release::newest_commit). Fails unless there is exactly one. The first line's NUL and what follows it is
 # another name's.
@@ -366,7 +412,7 @@ commit_in() {
 newest_commit() {
     # LIMIT: release::MAX_REFS, a line of some 60 bytes a release; STEP: 10 s, then the branch is read
     if fetch "$NOTARB_BASE/info/refs?service=git-upload-pack" "$1/refs" 262144 10 2>/dev/null && commit_in "$1/refs"; then return 0; fi
-    say "GitHub did not say which release is the newest: taking its last copy of the list, which can be 5 minutes old"
+    [ -z "${details:-}" ] || say "GitHub did not name its newest version. Its last copy is read, up to 5 minutes old."
     echo "$NOTARB_BRANCH"
 }
 
@@ -413,9 +459,9 @@ log_in() {
     ran=0
     # in a subshell: a redirection that fails on `:` ends the whole shell in dash
     if (: </dev/tty) 2>/dev/null; then
-        "$1" login "$2" </dev/tty || ran=$?
+        "$1" login "$2" ${details:+--details} </dev/tty || ran=$?
     else
-        "$1" login "$2" || ran=$?
+        "$1" login "$2" ${details:+--details} || ran=$?
     fi
     exit "$ran"
 }
@@ -427,23 +473,32 @@ libc_problem() {
     case "$1" in
         "glibc "[0-9]*.[0-9]*)
             printf '%s.%s\n' "$NOTARB_MIN_GLIBC" "${1#glibc }" | awk -F . '{ exit !($3 < $1 || ($3 == $1 && $4 < $2)) }' || return 0
-            echo "this Linux is too old for NotArb: it has glibc ${1#glibc }, and NotArb needs $NOTARB_MIN_GLIBC or newer (Debian 9, Ubuntu 18.04, RHEL 8 and later)"
+            echo "This Linux is too old for NotArb. It has glibc ${1#glibc }, and NotArb needs $NOTARB_MIN_GLIBC or newer."
             ;;
         *)
             for l in "$2"lib/ld-musl-*; do
                 [ -e "$l" ] || continue
-                echo "NotArb does not run on this Linux: it uses the musl C library (as Alpine does), and NotArb needs glibc $NOTARB_MIN_GLIBC or newer (Debian 9, Ubuntu 18.04, RHEL 8 and later)"
+                echo "NotArb does not run on this Linux. It uses musl, as Alpine does, and NotArb needs glibc."
                 return 0
             done
             ;;
     esac
 }
 
+# The version of the notarb at $1, by its own word; nothing where it does not say one.
+version_of() {
+    "$1" version 2>/dev/null </dev/null | sed -n '1s/^notarb \([0-9][0-9A-Za-z.-]*\) .*$/\1/p'
+}
+
 main() {
     set -eu
     switch=""
     code=""
-    usage="usage: install.sh [--switch | --login CODE]   (--switch: switch the Java NotArb running on this machine to this NotArb; --login: then log this server in with the code notarb.com's Add Server window shows)"
+    details=""
+    for word; do
+        shift
+        if [ "$word" = --details ]; then details=1; else set -- "$@" "$word"; fi
+    done
     track="main"
     case "${1:-}" in
         --*)
@@ -454,32 +509,35 @@ main() {
             ;;
     esac
     # never repeated: the line may hold a secret pasted by mistake
-    case " $* " in *" --switch "*) case " $* " in *" --login "*) die "--switch and --login go on separate runs: switch with --switch, then log in with \`notarb login CODE\`. Nothing was done." ;; esac ;;
+    case " $* " in *" --switch "*) case " $* " in *" --login "*) die "--switch and --login do not go together. Nothing was done." "Switch first, with --switch. Then log in with: notarb login CODE" ;; esac ;;
     esac
+    wrong=""
     case "$#:${1:-}" in
         0:) ;;
         1:--switch) switch=1 ;;
         2:--login)
             code=$2
-            case "$code" in -* | "") die "$usage" ;; esac
+            case "$code" in -* | "") wrong=1 ;; esac
             ;;
-        *) die "$usage" ;;
+        *) wrong=1 ;;
     esac
-    [ -z "$switch" ] || [ "$track" = main ] || die "switch to the main version first; then \`notarb update --$track\` moves this server. Nothing was done."
+    [ -z "$wrong" ] || die "This installer does not know those words. Nothing was done." "Copy the whole line from the Add Server window and run it again." \
+        "it takes --login CODE, --switch, --test and --details"
+    [ -z "$switch" ] || [ "$track" = main ] || die "Switch to the main version first. Nothing was done." "Then move this server with: notarb update --$track"
     list="$track.txt"
     # one count of numbers runs through every track, and another's newest can be below main's: this copy knows a floor for main alone
     floor=$NOTARB_MIN_SEQ
-    is_seq "$floor" ||
-        die "this copy of the installer was not published by NotArb's release tool: install with $NOTARB_INSTALL_AT/unix"
-    command -v curl >/dev/null 2>&1 || die "curl is needed"
-    os=$(os_from_uname "$(uname -s)") || die "this installer is for macOS and Linux (on Windows: install.ps1)"
+    is_seq "$floor" || die "This copy of the installer was not published by NotArb. Nothing was installed." "Install with: $NOTARB_INSTALL_AT/unix"
+    command -v curl >/dev/null 2>&1 || die "This installer needs curl. Nothing was installed." "Install curl, then run the line again."
+    os=$(os_from_uname "$(uname -s)") || die "This installer is for macOS and Linux. Nothing was installed." "On Windows, use the line for Windows: $NOTARB_INSTALL_AT/windows"
     arm=""
     [ "$os" = macos ] && arm=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
-    [ -z "$switch" ] || [ "$os" = linux ] || die "--switch is for Linux: the Java NotArb on $os is not switched yet"
-    arch=$(arch_from_uname "$(uname -m)" "$arm") || die "no notarb build for a $(uname -m) CPU"
+    [ -z "$switch" ] || [ "$os" = linux ] || die "--switch is for Linux. The Java NotArb on $os cannot be switched yet. Nothing was done."
+    arch=$(arch_from_uname "$(uname -m)" "$arm") || die "NotArb does not run on this processor ($(uname -m)). Nothing was installed." "It runs on 64-bit Intel, AMD and ARM."
     if [ "$os" = linux ]; then
         old=$(libc_problem "$(getconf GNU_LIBC_VERSION 2>/dev/null || true)" /)
-        [ -z "$old" ] || die "$old. Nothing was installed."
+        [ -z "$old" ] || die "$old
+Nothing was installed." "Use Debian 9, Ubuntu 18.04, RHEL 8, or a newer one."
     fi
     cpu=""
     if [ "$arch" = x86_64 ]; then
@@ -491,69 +549,98 @@ main() {
         cpu=$(x86_level "$flags")
     fi
 
-    tmp=$(mktemp -d) || die "could not make a temp folder"
+    tmp=$(mktemp -d) || die "A folder for the download could not be made. Nothing was installed." "Free some space on this machine, then run the line again."
     chmod 700 "$tmp"
     trap 'rm -rf "$tmp"; [ -z "${part:-}" ] || rm -f "$part"' EXIT
     verifier=$(pick_verifier "$tmp") ||
-        die "nothing here can check a release's Ed25519 signature: install OpenSSL 3 (or Perl with Digest::SHA and Math::BigInt), then run this again"
+        die "This machine cannot check NotArb's signature. Nothing was installed." "Install OpenSSL 3, then run the line again." \
+            "an Ed25519 check is needed: OpenSSL 3, or Perl with Digest::SHA and Math::BigInt"
+    step "Looking for the newest NotArb..."
     at=$(newest_commit "$tmp")
-    fetch "$NOTARB_BASE/raw/$at/$list" "$tmp/manifest" "$NOTARB_MAX_MANIFEST" || {
+    fetch "$NOTARB_BASE/raw/$at/$list" "$tmp/manifest" "$NOTARB_MAX_MANIFEST" 2>"$tmp/why" || {
         if [ "$track" != main ] && [ "$at" != "$NOTARB_BRANCH" ] && not_there "$NOTARB_BASE/raw/$at/$list" "$tmp/none"; then
-            die "there is no version called $track: nothing was installed"
+            die "There is no version called $track. Nothing was installed." "For the main version, leave out --$track."
         fi
-        die "could not fetch the release list from $NOTARB_BASE: check this machine's connection, or try again later (www.githubstatus.com says if GitHub is down). Nothing was installed"
+        not_fetched "$NOTARB_BASE/raw/$at/$list"
     }
-    [ "$(wc -c <"$tmp/manifest" | tr -d ' ')" -le "$NOTARB_MAX_MANIFEST" ] || die "the release list is larger than any real one"
-    check_list "$tmp/manifest" "$verifier" "$tmp" ||
-        die "the release list from $NOTARB_BASE was refused: nothing was downloaded, run or installed"
+    [ "$(wc -c <"$tmp/manifest" | tr -d ' ')" -le "$NOTARB_MAX_MANIFEST" ] || refuse "it did not pass NotArb's checks" "the release list is larger than any real one"
+    why=$(check_list "$tmp/manifest" "$verifier" "$tmp" 2>&1) || {
+        case "$why" in
+            "$NOTARB_UNSIGNED") refuse "it is not signed by NotArb" "$why" ;;
+            *) refuse "it did not pass NotArb's checks" "$why" ;;
+        esac
+    }
     version=$(manifest_version "$tmp/signed")
-    [ -n "$version" ] || die "the release list names no version"
-    [ "$(manifest_track "$tmp/signed")" = "$track" ] ||
-        die "the release list from $NOTARB_BASE is not the $track version's: nothing was downloaded, run or installed"
+    [ -n "$version" ] || refuse "it did not pass NotArb's checks" "the release list names no version"
+    [ "$(manifest_track "$tmp/signed")" = "$track" ] || refuse "it is another version than the one asked for" "the release list is not the $track version's"
     seq=$(manifest_seq "$tmp/signed")
-    is_seq "$seq" || die "the release list names no seq"
+    is_seq "$seq" || refuse "it did not pass NotArb's checks" "the release list names no release number"
     [ "$track" != main ] || seq_at_least "$seq" "$floor" ||
-        die "the release list from $NOTARB_BASE is release $seq, older than release $floor this installer knows of: nothing was downloaded, run or installed (if that release came out in the last minutes, run this again shortly)"
+        refuse "it is older than the version this installer knows" "release $seq was offered, and this installer knows release $floor" \
+            "If a new version came out in the last minutes, run the line again shortly."
     bin="$HOME/.notarb/bin"
     if [ -z "$switch" ] && [ -e "$bin/notarb.seq" ]; then
-        had=$(seq_in "$bin/notarb.seq") || die "$bin/notarb.seq is damaged: remove it, then run this again"
-        seq_at_least "$seq" "$had" ||
-            die "the release list from $NOTARB_BASE is release $seq, older than release $had installed here: nothing was downloaded, run or installed"
+        had=$(seq_in "$bin/notarb.seq") || die "A file of the NotArb installed here is damaged. Nothing was installed." "Remove it, then run the line again:
+$bin/notarb.seq"
+        seq_at_least "$seq" "$had" || refuse "it is older than the NotArb installed here" "release $seq was offered, and release $had is installed"
     fi
-    line=$(pick_line "$tmp/signed" "$os" "$arch" "$cpu") || die "notarb $version has no build for $os $arch${cpu:+ v$cpu}"
+    line=$(pick_line "$tmp/signed" "$os" "$arch" "$cpu") || die "NotArb $version does not run on this machine. Nothing was installed." "" "it has no build for $os $arch${cpu:+ v$cpu}"
     level=${line%% *}
     rest=${line#* }
     size=${rest%% *}
     sha=${rest#* }
     name=$(build_name "$os" "$arch" "$level")
+    before=""
+    here=""
+    if [ -z "$switch" ] && [ -e "$bin/notarb" ]; then
+        here=$(sha256_of "$bin/notarb" 2>/dev/null || true)
+        [ "$here" = "$sha" ] || before=$(version_of "$bin/notarb" || true)
+    fi
     if [ -n "$code" ] && [ -e "$bin/notarb" ]; then
-        if [ "$(sha256_of "$bin/notarb" 2>/dev/null || true)" = "$sha" ]; then
-            say "notarb $version is installed here already"
+        if [ "$here" = "$sha" ]; then
+            unstep
         else
-            say "updating the notarb installed here"
-            "$bin/notarb" update "--$track" || die "the notarb installed here did not update: not logged in"
+            step "Updating NotArb..."
+            said=$("$bin/notarb" update "--$track" 2>&1) || {
+                unstep
+                printf '%s\n' "$said" >&2
+                die "NotArb could not be updated, so this server was not logged in." "The reason is above. Then run the line again."
+            }
+            unstep
+            [ -z "$details" ] || printf '%s\n' "$said" >&2
             # its update fetched the list again and held it to its own record alone; the host could answer that fetch with an older list
             now=$(seq_in "$bin/notarb.seq" 2>/dev/null) ||
-                die "the notarb installed here did not record the release it is: not logged in"
+                die "NotArb was updated, but did not record its version. This server was not logged in." "Run the line again." "$bin/notarb.seq"
             [ "$track" != main ] || seq_at_least "$now" "$floor" ||
-                die "the notarb installed here is release $now, older than release $floor this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)"
+                die "The NotArb installed here is older than the version this installer knows.
+This server was not logged in." "If a new version came out in the last minutes, run the line again shortly." "release $now is installed, and this installer knows release $floor"
+            say ""
+            ticked "NotArb updated to $version"
         fi
         log_in "$bin/notarb" "$code"
     fi
 
-    say "downloading notarb $version for $os $arch${cpu:+ (this CPU: x86-64 v$cpu)}"
     # the address is made from the signed version (release::build_path): a version is released once, so it is one set of bytes
     # forever (#31, #168)
-    fetch "$NOTARB_BASE/releases/download/v$version/$name" "$tmp/notarb" "$size" || die "could not fetch $name"
-    [ "$(wc -c <"$tmp/notarb" | tr -d ' ')" = "$size" ] || die "$name is not the size the release list says"
-    got=$(sha256_of "$tmp/notarb") || die "no sha256sum or shasum to check the download with"
-    [ "$got" = "$sha" ] || die "$name is not the build the release list names"
+    url="$NOTARB_BASE/releases/download/v$version/$name"
+    step "Downloading NotArb $version..."
+    fetch "$url" "$tmp/notarb" "$size" 2>"$tmp/why" || not_fetched "$url"
+    step "Checking NotArb $version..."
+    [ "$(wc -c <"$tmp/notarb" | tr -d ' ')" = "$size" ] || refuse "it is not the file NotArb signed" "$name is not the size the release list says"
+    got=$(sha256_of "$tmp/notarb") || die "This machine cannot check the download. Nothing was installed." "Install sha256sum or shasum, then run the line again."
+    [ "$got" = "$sha" ] || refuse "it is not the file NotArb signed" "$name is not the build the release list names"
     chmod 755 "$tmp/notarb"
     case "$("$tmp/notarb" version)" in
         "notarb $version "*) ;;
-        *) die "the downloaded build is not notarb $version" ;;
+        *) refuse "it is another version than the one asked for" "the downloaded build is not notarb $version" ;;
     esac
-    "$tmp/notarb" update --check "--$track" --from "$NOTARB_BASE" || die "notarb refused the release list: nothing was installed"
+    said=$("$tmp/notarb" update --check "--$track" --from "$NOTARB_BASE" 2>&1) || {
+        unstep
+        printf '%s\n' "$said" >&2
+        die "Nothing was installed." "The reason is above. Try again later."
+    }
+    unstep
+    [ -z "$details" ] || printf '%s\n' "$said" >&2
     if [ -n "$switch" ]; then
         # it says what it did or why not; the Java NotArb's folder keeps its own record of the release (notarb.seq)
         ran=0
@@ -565,28 +652,41 @@ main() {
     # switch that one instead, and this one is not put ahead of it on the PATH
     "$tmp/notarb" login --check || exit $?
 
+    room="Check that this folder is yours and has space, then run the line again."
     mkdir -p "$bin"
     chmod 700 "$HOME/.notarb" "$bin"
     # written beside notarb under a name of its own, then renamed over it: a move from the temp folder is a copy when the two are on
     # different disks, and one cut short would leave notarb itself part-written (notarb-pub #29)
-    part=$(mktemp "$bin/.notarb.XXXXXX") || die "could not write in $bin: nothing was installed"
+    part=$(mktemp "$bin/.notarb.XXXXXX") || die "NotArb could not be written. Nothing was installed." "$room" "$bin"
     if ! { cp "$tmp/notarb" "$part" && chmod 755 "$part" && printf '%s\n' "$seq" >"$bin/notarb.seq.new" && printf '%s\n' "$track" >"$bin/notarb.track.new"; }; then
-        die "could not write notarb $version in $bin: nothing was installed"
+        die "NotArb could not be written. Nothing was installed." "$room" "$bin"
     fi
     # on the disk before either name moves, so a crash never leaves a name over bytes that never landed
     sync
-    mv -f "$part" "$bin/notarb" || die "could not put notarb $version in place in $bin: the notarb there is unchanged"
+    mv -f "$part" "$bin/notarb" || die "NotArb could not be put in place. The NotArb that was there is unchanged." "$room" "$bin"
     # the binary first: a seq above the build in place would hold its own release back from it
-    mv -f "$bin/notarb.seq.new" "$bin/notarb.seq" || die "notarb $version is installed, but its release could not be recorded in $bin/notarb.seq"
-    mv -f "$bin/notarb.track.new" "$bin/notarb.track" || die "notarb $version is installed, but the version it follows could not be recorded in $bin/notarb.track"
+    mv -f "$bin/notarb.seq.new" "$bin/notarb.seq" || die "NotArb $version is installed, but its version could not be recorded." "$room" "$bin/notarb.seq"
+    mv -f "$bin/notarb.track.new" "$bin/notarb.track" || die "NotArb $version is installed, but the version it follows could not be recorded." "$room" "$bin/notarb.track"
     rc=$(add_to_path "$HOME" "${SHELL:-sh}")
-    say "installed $HOME/.notarb/bin/notarb (use that full path in cron and services)"
-    say "open a new terminal, or run: . \"\$HOME/.notarb/env\"   (added to $rc)"
-    if [ -n "$code" ]; then
-        log_in "$bin/notarb" "$code"
+    [ "$before" != "$version" ] || before=""
+    say ""
+    if [ -n "$before" ]; then ticked "NotArb updated to $version"; else ticked "NotArb $version installed"; fi
+    if [ -n "$details" ]; then
+        say ""
+        say "Before    ${before:-none}"
+        say "Build     $os $arch${cpu:+, this CPU is x86-64 v$cpu}"
+        say "Program   $bin/notarb"
+        say "          (use this full path in cron and services)"
+        say "Terminal  notarb was added to $rc"
+    fi
+    [ -z "$code" ] || log_in "$bin/notarb" "$code"
+    say ""
+    # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
+    say "Did your AI ask for this? Then you are done."
+    if [ -n "$before" ]; then
+        say "If NotArb is running here: notarb restart"
     else
-        # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
-        say "if your AI asked for this, you are done: it goes on from here. No server was started: you add one only if you want one"
+        say "If not, open a new terminal and run: notarb"
     fi
 }
 
