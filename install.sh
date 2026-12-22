@@ -19,39 +19,41 @@
 # running on this machine to itself (`notarb switch-from-java`, notarb-pub #54), which keeps the Java NotArb beside it for
 # `notarb back-to-java`, or refuses and changes nothing.
 #
-# Which release: the newest there is. While NotArb has no stable release (NOTARB_MIN_SEQ empty below) that is the test channel's list,
-# its pre-releases (2.0.0-alpha.N, -beta.N) and later the stable ones (notarb-pub #7); from the first stable release on, the stable
-# list alone. This copy decides it before anything is fetched: a list that cannot be fetched, or fails a check, ends the install and
-# never moves it to the other list, or whoever is between here and the host could choose the channel (threats.md D14). `--test` first
-# asks for the test channel's list whatever is out; no text a user reads names it.
+# Which release: the newest of main, the version everyone is on (main.txt). `--<name>` first (`--test`) asks for the one
+# of that name instead, where there is one, and this machine follows it from then on (notarb.track; notarb-pub #168, #169). A list is
+# taken only as the one it says it is, and one that cannot be fetched or fails a check ends the install: there is no other to fall back
+# to, or whoever is between here and the host could choose (threats.md D14).
+#
+# Where from (#168): the public repository NotArb/installer on GitHub, whose newest lists are files of it and whose programs are its
+# releases'. GitHub answers both with a redirect, followed over https alone and a few times at most; where the bytes came from proves
+# nothing, the signature and the hashes do. The lists are read at the repository's newest commit, which GitHub names uncached, so a
+# release is seen as soon as it is out; where it does not name one, at the branch, a copy up to 5 minutes old.
 #
 # With --login CODE (`... | sh -s -- --login CODE`, the line notarb.com's Add Server window shows), NotArb is installed, then
 # `notarb login CODE` logs this server in and starts it (notarb-pub #77). Where this very build is installed already, no build is
 # downloaded; where an older one is, it updates itself (`notarb update`, its own checked path), then logs in. Not with --switch.
-#
-# The same script installs notarb-link, the program an AI runs to reach its user's NotArb (notarb-pub #17 unit 4): the release tool
-# serves a copy whose NOTARB_PROGRAM line says notarb-link as /link.sh. It installs from notarb-link's own signed lists, whose first
-# line is its own (threats.md T18), with the same checks, into the same ~/.notarb/bin, under its own name and notarb-link.seq; no
-# --switch or --login there.
+# On a machine that has the Java NotArb, not switched, neither line installs anything: the checked build is asked first
+# (`notarb login --check`), and says how to switch that one (#162, #165).
 
-# SETTING: the operator's release host, set here alone: notarb's update::DEFAULT_FROM is this line, read at its build
-# (NotArb-Port/web-backend #1, ask 31: releases.notarb.com until the operator says otherwise)
-NOTARB_BASE="https://releases.notarb.com"
+# SETTING: the public repository releases are published in, set here alone: notarb's update::DEFAULT_FROM is this line, read at its
+# build (the operator, 2026-12-21, #168)
+NOTARB_BASE="https://github.com/NotArb/installer"
+# SETTING: its branch, set here alone (release::BRANCH is this line)
+NOTARB_BRANCH="master"
+# SETTING: ours (#168): a list and a build are each one redirect away on GitHub; two more are followed, should it add one
+NOTARB_HOPS=3
+# SETTING: words that are options here or of `notarb update`, so no track's name (release::Track), set here alone
+NOTARB_OPTION_WORDS="check from help link login switch version yes"
 # SETTING: the address people and AIs install from, set here alone: every text of NotArb's that gives it reads this line at its build
-# (release::INSTALL_AT, notarb-pub #158). /unix is this script, /windows install.ps1, /link and /link-windows notarb-link's two: each
-# one redirect to its file in the public repository NotArb/installer, which the release host watches (web-backend's releases::watch)
+# (release::INSTALL_AT, notarb-pub #158). /unix is this script and /windows install.ps1: each one redirect to its file in NOTARB_BASE
 NOTARB_INSTALL_AT="https://install.notarb.com"
-# SETTING: the program this copy installs: notarb here; the release tool writes notarb-link into the copy it serves as /link.sh
-NOTARB_PROGRAM=notarb
 # SETTING: the operator's publish key, the one key a release list is checked against: notarb's release::PUBLISH_KEY
 # is read from this line; signer/publish-key.sh changes it (notarb-pub #136)
 NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad62aa
-# STEP: the newest release's seq of NOTARB_PROGRAM when this copy was published, written in by `cargo xtask release` (its
-# <out>/site/install.sh, or link.sh, is the copy the static site serves). Empty here, in the repository: a copy without it installs
-# nothing (D14, notarb-pub #25)
-NOTARB_MIN_SEQ=
-# STEP: the same for the test channel's list (notarb-pub #7), written in by every release
-NOTARB_MIN_TEST_SEQ=1
+# STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
+# <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
+# notarb-pub #25)
+NOTARB_MIN_SEQ=2
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
@@ -66,23 +68,6 @@ say() {
 die() {
     say "$*"
     exit 1
-}
-
-# The program's release list's first line and its folder on the release host (release::Program's), from NOTARB_PROGRAM.
-program_header() {
-    case "$NOTARB_PROGRAM" in
-        notarb) echo notarb-release-v2 ;;
-        notarb-link) echo notarb-link-release-v1 ;;
-        *) return 1 ;;
-    esac
-}
-
-program_base() {
-    case "$NOTARB_PROGRAM" in
-        notarb) echo release/v2 ;;
-        notarb-link) echo release/link/v1 ;;
-        *) return 1 ;;
-    esac
 }
 
 # The OS's name in the release list, from `uname -s`.
@@ -144,10 +129,17 @@ manifest_version() {
 3s/^version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-beta\.[1-9][0-9]*\)$/\1/p' "$1"
 }
 
-# The release list's channel, if its fourth line is `channel stable` or `channel test`; $1 is its signed lines (check_list).
-manifest_channel() {
-    sed -n '4s/^channel stable$/stable/p
-4s/^channel test$/test/p' "$1"
+# The track the release list is of, if its fourth line is `track <name>`; $1 is its signed lines (check_list).
+manifest_track() {
+    sed -n '4s/^track \([a-z][a-z0-9-]*\)$/\1/p' "$1"
+}
+
+# Whether $1 is a track's name (release::Track::parse): lowercase letters, digits and -, a letter first, 20 at most, and no option's word.
+is_track() {
+    case " $NOTARB_OPTION_WORDS " in *" $1 "*) return 1 ;; esac
+    case "$1" in
+        [!abcdefghijklmnopqrstuvwxyz]* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]* | ?????????????????????* | "") return 1 ;;
+    esac
 }
 
 # The release list's seq, if its second line is `seq N`; $1 is its signed lines (check_list).
@@ -193,9 +185,9 @@ pick_line() {
 # The build's file name: the same as notarb's own update::file_path makes, notarb-<os>-<arch>[-v<level>].
 build_name() {
     if [ "$3" = - ]; then
-        echo "$NOTARB_PROGRAM-$1-$2"
+        echo "notarb-$1-$2"
     else
-        echo "$NOTARB_PROGRAM-$1-$2-$3"
+        echo "notarb-$1-$2-$3"
     fi
 }
 
@@ -333,8 +325,8 @@ check_list() {
         say "the release list's signature does not hold"
         return 1
     }
-    [ "$(sed -n 1p "$3/signed")" = "$(program_header)" ] || {
-        say "not $NOTARB_PROGRAM's release list of this format"
+    [ "$(sed -n 1p "$3/signed")" = notarb-release-v2 ] || {
+        say "not notarb's release list of this format"
         return 1
     }
 }
@@ -349,10 +341,33 @@ sha256_of() {
     fi
 }
 
-# $1 into the file $2: https only, TLS 1.2 or later, no redirect followed, an HTTP error is a failure, and a body past $3 bytes is
-# a failure (curl stops it as it arrives, or by its declared length on a curl before 8.4: the size is checked again after).
+# $1 into the file $2: https only, across each redirect too and NOTARB_HOPS of them at most, TLS 1.2 or later, an HTTP error is a
+# failure, and a body past $3 bytes is a failure (curl stops it as it arrives, or by its declared length on a curl before 8.4: the
+# size is checked again after). $4: the seconds it may take, 300 unless given.
 fetch() {
-    curl --proto '=https' --tlsv1.2 -fsS --max-time 300 --max-filesize "$3" -o "$2" "$1"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --max-redirs "$NOTARB_HOPS" --max-time "${4:-300}" --max-filesize "$3" -o "$2" "$1"
+}
+
+# Whether the host says there is no file at $1 (404), and nothing less than that: a failure of any other kind is not that word. $2 is a file
+# to work with.
+not_there() {
+    code=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSL --max-redirs "$NOTARB_HOPS" --max-time 30 --max-filesize "$NOTARB_MAX_MANIFEST" -o "$2" -w '%{http_code}' "$1" 2>/dev/null) && [ "$code" = 404 ]
+}
+
+# The commit of NOTARB_BRANCH in the file $1, git's list of the repository's branches and tags: its one line "<4 hex: its length><40
+# hex> refs/heads/<branch>" (release::newest_commit). Fails unless there is exactly one. The first line's NUL and what follows it is
+# another name's.
+commit_in() {
+    found=$(LC_ALL=C tr '\000' '\n' <"$1" | LC_ALL=C sed -n "s|^\(0000\)\{0,1\}[0-9a-f]\{4\}\([0-9a-f]\{40\}\) refs/heads/$NOTARB_BRANCH\$|\2|p")
+    [ "${#found}" = 40 ] && echo "$found"
+}
+
+# Where the lists are read: the newest commit, else the branch, said. $1 is a folder to work in.
+newest_commit() {
+    # LIMIT: release::MAX_REFS, a line of some 60 bytes a release; STEP: 10 s, then the branch is read
+    if fetch "$NOTARB_BASE/info/refs?service=git-upload-pack" "$1/refs" 262144 10 2>/dev/null && commit_in "$1/refs"; then return 0; fi
+    say "GitHub did not say which release is the newest: taking its last copy of the list, which can be 5 minutes old"
+    echo "$NOTARB_BRANCH"
 }
 
 # The rc file of the user's shell ($1, as $SHELL names it) under home $2: bash's .bash_profile if it exists, else .bashrc.
@@ -392,23 +407,6 @@ add_to_path() {
     echo "$rc"
 }
 
-# This copy's floor for the build whose `version` line is $1 (D14): NOTARB_MIN_TEST_SEQ for a pre-release, which follows the test
-# channel, else NOTARB_MIN_SEQ, or the test one's where this copy knows no stable release (one count runs through both lists, so a
-# release newer than this copy is above it). Fails for another program's line, or in a copy with no floor.
-floor_for() {
-    case "$1" in
-        "$NOTARB_PROGRAM "*) ;;
-        *) return 1 ;;
-    esac
-    built=${1#"$NOTARB_PROGRAM "}
-    case "${built%% *}" in
-        *-alpha.* | *-beta.*) want=$NOTARB_MIN_TEST_SEQ ;;
-        *) want=${NOTARB_MIN_SEQ:-$NOTARB_MIN_TEST_SEQ} ;;
-    esac
-    is_seq "$want" || return 1
-    echo "$want"
-}
-
 # `notarb login CODE` with the notarb at $1, answered at the terminal where there is one (stdin is this script, under curl | sh);
 # exits with its code.
 log_in() {
@@ -445,17 +443,16 @@ main() {
     set -eu
     switch=""
     code=""
-    channel="stable"
-    [ -n "$NOTARB_MIN_SEQ" ] || channel="test"
-    prog=$NOTARB_PROGRAM
-    base=$(program_base) || die "this copy of the installer names no program it installs: install with $NOTARB_INSTALL_AT/unix"
     usage="usage: install.sh [--switch | --login CODE]   (--switch: switch the Java NotArb running on this machine to this NotArb; --login: then log this server in with the code notarb.com's Add Server window shows)"
-    [ "$prog" = notarb ] || usage="usage: link.sh   (it takes no words)"
-    if [ "${1:-}" = --test ]; then
-        channel="test"
-        shift
-    fi
-    [ "$prog" = notarb ] || [ "$#" = 0 ] || die "$usage"
+    track="main"
+    case "${1:-}" in
+        --*)
+            if is_track "${1#--}"; then
+                track=${1#--}
+                shift
+            fi
+            ;;
+    esac
     # never repeated: the line may hold a secret pasted by mistake
     case " $* " in *" --switch "*) case " $* " in *" --login "*) die "--switch and --login go on separate runs: switch with --switch, then log in with \`notarb login CODE\`. Nothing was done." ;; esac ;;
     esac
@@ -468,21 +465,18 @@ main() {
             ;;
         *) die "$usage" ;;
     esac
-    if [ "$channel" = test ]; then
-        floor=$NOTARB_MIN_TEST_SEQ
-        list="$NOTARB_BASE/$base/test/manifest"
-    else
-        floor=$NOTARB_MIN_SEQ
-        list="$NOTARB_BASE/$base/manifest"
-    fi
-    { is_seq "$NOTARB_MIN_TEST_SEQ" && is_seq "$floor"; } ||
+    [ -z "$switch" ] || [ "$track" = main ] || die "switch to the main version first; then \`notarb update --$track\` moves this server. Nothing was done."
+    list="$track.txt"
+    # one count of numbers runs through every track, and another's newest can be below main's: this copy knows a floor for main alone
+    floor=$NOTARB_MIN_SEQ
+    is_seq "$floor" ||
         die "this copy of the installer was not published by NotArb's release tool: install with $NOTARB_INSTALL_AT/unix"
     command -v curl >/dev/null 2>&1 || die "curl is needed"
     os=$(os_from_uname "$(uname -s)") || die "this installer is for macOS and Linux (on Windows: install.ps1)"
     arm=""
     [ "$os" = macos ] && arm=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
     [ -z "$switch" ] || [ "$os" = linux ] || die "--switch is for Linux: the Java NotArb on $os is not switched yet"
-    arch=$(arch_from_uname "$(uname -m)" "$arm") || die "no $prog build for a $(uname -m) CPU"
+    arch=$(arch_from_uname "$(uname -m)" "$arm") || die "no notarb build for a $(uname -m) CPU"
     if [ "$os" = linux ]; then
         old=$(libc_problem "$(getconf GNU_LIBC_VERSION 2>/dev/null || true)" /)
         [ -z "$old" ] || die "$old. Nothing was installed."
@@ -502,25 +496,31 @@ main() {
     trap 'rm -rf "$tmp"; [ -z "${part:-}" ] || rm -f "$part"' EXIT
     verifier=$(pick_verifier "$tmp") ||
         die "nothing here can check a release's Ed25519 signature: install OpenSSL 3 (or Perl with Digest::SHA and Math::BigInt), then run this again"
-    fetch "$list" "$tmp/manifest" "$NOTARB_MAX_MANIFEST" || die "could not fetch the release list from $NOTARB_BASE"
+    at=$(newest_commit "$tmp")
+    fetch "$NOTARB_BASE/raw/$at/$list" "$tmp/manifest" "$NOTARB_MAX_MANIFEST" || {
+        if [ "$track" != main ] && [ "$at" != "$NOTARB_BRANCH" ] && not_there "$NOTARB_BASE/raw/$at/$list" "$tmp/none"; then
+            die "there is no version called $track: nothing was installed"
+        fi
+        die "could not fetch the release list from $NOTARB_BASE: check this machine's connection, or try again later (www.githubstatus.com says if GitHub is down). Nothing was installed"
+    }
     [ "$(wc -c <"$tmp/manifest" | tr -d ' ')" -le "$NOTARB_MAX_MANIFEST" ] || die "the release list is larger than any real one"
     check_list "$tmp/manifest" "$verifier" "$tmp" ||
         die "the release list from $NOTARB_BASE was refused: nothing was downloaded, run or installed"
     version=$(manifest_version "$tmp/signed")
     [ -n "$version" ] || die "the release list names no version"
-    [ "$(manifest_channel "$tmp/signed")" = "$channel" ] ||
-        die "the release list from $NOTARB_BASE is not the $channel channel's: nothing was downloaded, run or installed"
+    [ "$(manifest_track "$tmp/signed")" = "$track" ] ||
+        die "the release list from $NOTARB_BASE is not the $track version's: nothing was downloaded, run or installed"
     seq=$(manifest_seq "$tmp/signed")
     is_seq "$seq" || die "the release list names no seq"
-    seq_at_least "$seq" "$floor" ||
+    [ "$track" != main ] || seq_at_least "$seq" "$floor" ||
         die "the release list from $NOTARB_BASE is release $seq, older than release $floor this installer knows of: nothing was downloaded, run or installed (if that release came out in the last minutes, run this again shortly)"
     bin="$HOME/.notarb/bin"
-    if [ -z "$switch" ] && [ -e "$bin/$prog.seq" ]; then
-        had=$(seq_in "$bin/$prog.seq") || die "$bin/$prog.seq is damaged: remove it, then run this again"
+    if [ -z "$switch" ] && [ -e "$bin/notarb.seq" ]; then
+        had=$(seq_in "$bin/notarb.seq") || die "$bin/notarb.seq is damaged: remove it, then run this again"
         seq_at_least "$seq" "$had" ||
             die "the release list from $NOTARB_BASE is release $seq, older than release $had installed here: nothing was downloaded, run or installed"
     fi
-    line=$(pick_line "$tmp/signed" "$os" "$arch" "$cpu") || die "$prog $version has no build for $os $arch${cpu:+ v$cpu}"
+    line=$(pick_line "$tmp/signed" "$os" "$arch" "$cpu") || die "notarb $version has no build for $os $arch${cpu:+ v$cpu}"
     level=${line%% *}
     rest=${line#* }
     size=${rest%% *}
@@ -531,30 +531,29 @@ main() {
             say "notarb $version is installed here already"
         else
             say "updating the notarb installed here"
-            "$bin/notarb" update || die "the notarb installed here did not update: not logged in"
+            "$bin/notarb" update "--$track" || die "the notarb installed here did not update: not logged in"
             # its update fetched the list again and held it to its own record alone; the host could answer that fetch with an older list
-            want=$(floor_for "$("$bin/notarb" version)") ||
-                die "the notarb installed here is not one this installer knows a release of: not logged in"
             now=$(seq_in "$bin/notarb.seq" 2>/dev/null) ||
                 die "the notarb installed here did not record the release it is: not logged in"
-            seq_at_least "$now" "$want" ||
-                die "the notarb installed here is release $now, older than release $want this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)"
+            [ "$track" != main ] || seq_at_least "$now" "$floor" ||
+                die "the notarb installed here is release $now, older than release $floor this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)"
         fi
         log_in "$bin/notarb" "$code"
     fi
 
-    say "downloading $prog $version for $os $arch${cpu:+ (this CPU: x86-64 v$cpu)}"
-    # the path is made from the signed seq and version (release::Program::build_path): one URL is one set of bytes forever (#31)
-    fetch "$NOTARB_BASE/$base/$version/$seq/$name" "$tmp/notarb" "$size" || die "could not fetch $name"
+    say "downloading notarb $version for $os $arch${cpu:+ (this CPU: x86-64 v$cpu)}"
+    # the address is made from the signed version (release::build_path): a version is released once, so it is one set of bytes
+    # forever (#31, #168)
+    fetch "$NOTARB_BASE/releases/download/v$version/$name" "$tmp/notarb" "$size" || die "could not fetch $name"
     [ "$(wc -c <"$tmp/notarb" | tr -d ' ')" = "$size" ] || die "$name is not the size the release list says"
     got=$(sha256_of "$tmp/notarb") || die "no sha256sum or shasum to check the download with"
     [ "$got" = "$sha" ] || die "$name is not the build the release list names"
     chmod 755 "$tmp/notarb"
     case "$("$tmp/notarb" version)" in
-        "$prog $version "*) ;;
-        *) die "the downloaded build is not $prog $version" ;;
+        "notarb $version "*) ;;
+        *) die "the downloaded build is not notarb $version" ;;
     esac
-    "$tmp/notarb" update --check --from "$NOTARB_BASE" || die "$prog refused the release list: nothing was installed"
+    "$tmp/notarb" update --check "--$track" --from "$NOTARB_BASE" || die "notarb refused the release list: nothing was installed"
     if [ -n "$switch" ]; then
         # it says what it did or why not; the Java NotArb's folder keeps its own record of the release (notarb.seq)
         ran=0
@@ -562,23 +561,33 @@ main() {
         exit "$ran"
     fi
 
+    # asked of the checked build before it is installed, with a code or without: on a machine that has the Java NotArb it says how to
+    # switch that one instead, and this one is not put ahead of it on the PATH
+    "$tmp/notarb" login --check || exit $?
+
     mkdir -p "$bin"
     chmod 700 "$HOME/.notarb" "$bin"
     # written beside notarb under a name of its own, then renamed over it: a move from the temp folder is a copy when the two are on
     # different disks, and one cut short would leave notarb itself part-written (notarb-pub #29)
-    part=$(mktemp "$bin/.$prog.XXXXXX") || die "could not write in $bin: nothing was installed"
-    if ! { cp "$tmp/notarb" "$part" && chmod 755 "$part" && printf '%s\n' "$seq" >"$bin/$prog.seq.new"; }; then
-        die "could not write $prog $version in $bin: nothing was installed"
+    part=$(mktemp "$bin/.notarb.XXXXXX") || die "could not write in $bin: nothing was installed"
+    if ! { cp "$tmp/notarb" "$part" && chmod 755 "$part" && printf '%s\n' "$seq" >"$bin/notarb.seq.new" && printf '%s\n' "$track" >"$bin/notarb.track.new"; }; then
+        die "could not write notarb $version in $bin: nothing was installed"
     fi
     # on the disk before either name moves, so a crash never leaves a name over bytes that never landed
     sync
-    mv -f "$part" "$bin/$prog" || die "could not put $prog $version in place in $bin: the $prog there is unchanged"
+    mv -f "$part" "$bin/notarb" || die "could not put notarb $version in place in $bin: the notarb there is unchanged"
     # the binary first: a seq above the build in place would hold its own release back from it
-    mv -f "$bin/$prog.seq.new" "$bin/$prog.seq" || die "$prog $version is installed, but its release could not be recorded in $bin/$prog.seq"
+    mv -f "$bin/notarb.seq.new" "$bin/notarb.seq" || die "notarb $version is installed, but its release could not be recorded in $bin/notarb.seq"
+    mv -f "$bin/notarb.track.new" "$bin/notarb.track" || die "notarb $version is installed, but the version it follows could not be recorded in $bin/notarb.track"
     rc=$(add_to_path "$HOME" "${SHELL:-sh}")
-    say "installed $HOME/.notarb/bin/$prog (use that full path in cron and services)"
+    say "installed $HOME/.notarb/bin/notarb (use that full path in cron and services)"
     say "open a new terminal, or run: . \"\$HOME/.notarb/env\"   (added to $rc)"
-    [ -z "$code" ] || log_in "$bin/notarb" "$code"
+    if [ -n "$code" ]; then
+        log_in "$bin/notarb" "$code"
+    else
+        # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
+        say "if your AI asked for this, you are done: it goes on from here. No server was started: you add one only if you want one"
+    fi
 }
 
 [ "${NOTARB_INSTALL_TEST:-}" = 1 ] || main "$@"

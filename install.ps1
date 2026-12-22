@@ -17,30 +17,32 @@
 #
 # Nothing runs until the last line calls Install-NotArb: a download cut short defines functions at most, and runs nothing (T13).
 #
-# Which release: the newest there is, as install.sh: the test channel's list while NotArb has no stable release ($NotArbMinSeq empty
-# below), the stable list alone from the first one on, decided by this copy before anything is fetched and never changed by a list
-# that cannot be fetched or fails a check (threats.md D14). -Test asks for the test channel's list whatever is out; no text a user
-# reads names it. -Login CODE (the line notarb.com's Add Server window shows) installs,
+# Which release: the newest of main, the version everyone is on, as install.sh: -<name> first (-Test) asks for the one of that name
+# instead, where there is one, and this machine follows it from then on (notarb.track, notarb-pub #168, #169); there is no list to fall
+# back to (threats.md D14). -Login CODE (the line notarb.com's Add Server window shows) installs,
 # then `notarb login CODE` logs this server in (notarb-pub #77). There is no switch from Java here: that is Linux's (#54).
 #
-# The same script installs notarb-link, the program an AI runs to reach its user's NotArb (notarb-pub #17), as install.sh does: the
-# release tool serves a copy whose $NotArbProgram line says notarb-link as /link.ps1. It installs from notarb-link's own signed lists,
-# whose first line is its own (threats.md T18), with the same checks, into the same ~\.notarb\bin, under its own name and
-# notarb-link.seq; no -Login there.
+# Where from (#168): the public repository NotArb/installer on GitHub, as install.sh says: redirects followed over https alone, the lists
+# read at the repository's newest commit.
 
-# SETTING: the operator's release host, the one install.sh names (a test holds the two equal, and notarb's update::DEFAULT_FROM)
-$NotArbBase = 'https://releases.notarb.com'
+# The settings are read by their plain names, never as $script: ones: run as a script block, as the line with words does, this text is
+# no script file, and $script: there names the console's own variables.
+
+# SETTING: the public repository releases are published in, the one install.sh names (a test holds the two equal, and notarb's update::DEFAULT_FROM)
+$NotArbBase = 'https://github.com/NotArb/installer'
+# SETTING: its branch, install.sh's NOTARB_BRANCH (a test holds the two equal)
+$NotArbBranch = 'master'
+# SETTING: install.sh's NOTARB_HOPS: the redirects followed, at most
+$NotArbHops = 3
 # SETTING: the address people install from, <address> above: install.sh's NOTARB_INSTALL_AT (a test holds the two equal, notarb-pub #158)
 $NotArbInstallAt = 'https://install.notarb.com'
-# SETTING: the program this copy installs: notarb here; the release tool writes notarb-link into the copy it serves as /link.ps1
-$NotArbProgram = 'notarb'
 # SETTING: the operator's publish key, install.sh's (a test holds them equal); signer/publish-key.sh changes both (notarb-pub #136)
 $NotArbPublishKey = '091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad62aa'
-# STEP: the newest release's seq of $NotArbProgram when this copy was published, written in by `cargo xtask release` (its
-# <out>/site/install.ps1, or link.ps1, is the copy the static site serves). Empty here, in the repository: a copy without it installs nothing (D14, notarb-pub #25)
-$NotArbMinSeq = ''
-# STEP: the same for the test channel's list (notarb-pub #7), written in by every release
-$NotArbMinTestSeq = '1'
+# STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
+# <out>/raw/master/install.ps1 is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14, notarb-pub #25)
+$NotArbMinSeq = '2'
+# SETTING: install.sh's NOTARB_OPTION_WORDS (a test holds the two equal)
+$NotArbOptionWords = 'check from help link login switch version yes'
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 $NotArbMaxManifest = 65536
 
@@ -201,24 +203,6 @@ function Test-EdKnowsAnswer {
 
 # --- The release list ---
 
-# The program's release list's first line and its folder on the release host (release::Program's), from $NotArbProgram; $null for
-# a name this script does not know.
-function Get-NotArbHeader {
-    switch -CaseSensitive ($script:NotArbProgram) {
-        'notarb' { return 'notarb-release-v2' }
-        'notarb-link' { return 'notarb-link-release-v1' }
-    }
-    return $null
-}
-
-function Get-NotArbProgramBase {
-    switch -CaseSensitive ($script:NotArbProgram) {
-        'notarb' { return 'release/v2' }
-        'notarb-link' { return 'release/link/v1' }
-    }
-    return $null
-}
-
 # Whether $N is a seq as notarb writes one: decimal, no leading zero, 1 to 20 digits.
 function Test-NotArbSeq([string]$N) {
     return $N -cmatch '^[1-9][0-9]{0,19}\z'
@@ -243,7 +227,7 @@ function Get-NotArbInstalledSeq([string]$Path) {
 # and LF, ending in LF), the last line `sig <128 hex>`, the key's signature on every line above it, the program's first line. Returns
 # the signed lines, the only text of the list read after this; throws why it refuses.
 function Get-NotArbCheckedList([byte[]]$Bytes, [string]$KeyHex) {
-    if ($Bytes.Length -gt $script:NotArbMaxManifest) { Stop-NotArb 'the release list is larger than any real one' }
+    if ($Bytes.Length -gt $NotArbMaxManifest) { Stop-NotArb 'the release list is larger than any real one' }
     if ($Bytes.Length -eq 0 -or $Bytes[$Bytes.Length - 1] -ne 10) { Stop-NotArb 'the release list is not plain text in its one canonical form' }
     foreach ($c in $Bytes) {
         if ($c -ne 10 -and ($c -lt 0x20 -or $c -gt 0x7e)) { Stop-NotArb 'the release list is not plain text in its one canonical form' }
@@ -260,7 +244,7 @@ function Get-NotArbCheckedList([byte[]]$Bytes, [string]$KeyHex) {
         Stop-NotArb "the release list's signature does not hold"
     }
     $lines = $signed.Substring(0, $signed.Length - 1).Split("`n")
-    if ($lines[0] -cne (Get-NotArbHeader)) { Stop-NotArb "not $($script:NotArbProgram)'s release list of this format" }
+    if ($lines[0] -cne 'notarb-release-v2') { Stop-NotArb "not notarb's release list of this format" }
     return , $lines
 }
 
@@ -270,10 +254,18 @@ function Get-NotArbListVersion([string[]]$Lines) {
     return $null
 }
 
-# The release list's channel (stable or test), or $null.
-function Get-NotArbListChannel([string[]]$Lines) {
-    if ($Lines.Length -gt 3 -and $Lines[3] -cmatch '^channel (stable|test)\z') { return $Matches[1] }
+# The track the release list is of, or $null.
+function Get-NotArbListTrack([string[]]$Lines) {
+    if ($Lines.Length -gt 3 -and $Lines[3] -cmatch '^track ([a-z][a-z0-9-]{0,19})\z') { return $Matches[1] }
     return $null
+}
+
+# The track the word $Word asks for (-Test, --test), or $null: release::Track::parse's names, in any case as PowerShell's words are.
+function Get-NotArbAskedTrack([string]$Word) {
+    if ($Word -cnotmatch '^--?([A-Za-z][A-Za-z0-9-]{0,19})\z') { return $null }
+    $name = $Matches[1].ToLowerInvariant()
+    if ($NotArbOptionWords.Split(' ') -ccontains $name) { return $null }
+    return $name
 }
 
 # The release list's seq, or $null.
@@ -299,26 +291,66 @@ $NotArbDownloadMs = 300000
 # SETTING: ours: the longest one read waits, so a host that trickles is stopped within this of the whole download's deadline
 $NotArbReadMs = 30000
 
-# $Url into the file $Out: https only, TLS 1.2, no redirect followed, an HTTP error is a failure, and a body past $Max bytes or past
-# the download's deadline is a failure, stopped as it arrives.
-function Get-NotArbUrl([string]$Url, [string]$Out, [int64]$Max) {
-    if (-not $Url.StartsWith('https://')) { Stop-NotArb "$Url is not https" }
+# $Url into the new file $Out: https only, across each redirect too and $NotArbHops of them at most, TLS 1.2, an HTTP error is a
+# failure, and a body past $Max bytes or past the download's deadline ($Ms, all redirects in it) is a failure, stopped as it arrives.
+function Get-NotArbUrl([string]$Url, [string]$Out, [int64]$Max, [int]$Ms = $NotArbDownloadMs) {
     # TLS 1.2 alone, never 1.0 or 1.1 whatever this machine offers (a TLS 1.3 bit can fail on a Windows 10 whose system lacks it)
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $req = [System.Net.WebRequest]::Create($Url)
-    $req.AllowAutoRedirect = $false
-    $req.Timeout = $script:NotArbDownloadMs
-    $req.ReadWriteTimeout = $script:NotArbReadMs
-    $resp = $req.GetResponse()
-    try {
-        if ([int]$resp.StatusCode -ne 200) { Stop-NotArb "$Url answered $([int]$resp.StatusCode)" }
-        Save-NotArbBody $resp.GetResponseStream() $Out $Max $Url $clock
-    } finally { $resp.Dispose() }
+    $at = $Url
+    for ($hop = 0; ; $hop++) {
+        # a redirect's address is not shown whole: it can hold a signature of the host's
+        if (-not $at.StartsWith('https://')) { Stop-NotArb "$Url leads to what is not https: not followed" }
+        $req = [System.Net.WebRequest]::Create($at)
+        $req.AllowAutoRedirect = $false
+        $req.Timeout = [Math]::Max(1, $Ms - $clock.ElapsedMilliseconds)
+        $req.ReadWriteTimeout = [Math]::Min($Ms, $NotArbReadMs)
+        $resp = $req.GetResponse()
+        try {
+            $code = [int]$resp.StatusCode
+            if ($code -eq 200) {
+                Save-NotArbBody $resp.GetResponseStream() $Out $Max $Url $clock $Ms
+                return
+            }
+            if (@(301, 302, 303, 307, 308) -notcontains $code) { Stop-NotArb "$Url answered $code" }
+            if ($hop -ge $NotArbHops) { Stop-NotArb "$Url redirects more than $($NotArbHops) times: not followed" }
+            $at = [string]$resp.Headers['Location']
+        } finally { $resp.Dispose() }
+    }
 }
 
-# The body $In into the new file $Out; past $Max bytes, or once $Clock passes the download's deadline, a failure as it arrives.
-function Save-NotArbBody([System.IO.Stream]$In, [string]$Out, [int64]$Max, [string]$Url, [System.Diagnostics.Stopwatch]$Clock) {
+# Whether $E, or what caused it, is the web's 404.
+function Test-NotArbNotFound([Exception]$E) {
+    while ($null -ne $E) {
+        if ($E -is [System.Net.WebException] -and $E.Response -and [int]$E.Response.StatusCode -eq 404) { return $true }
+        $E = $E.InnerException
+    }
+    return $false
+}
+
+# The commit of $NotArbBranch in the bytes $Bytes, git's list of the repository's branches and tags: its one line "<4 hex: its
+# length><40 hex> refs/heads/<branch>" (release::newest_commit); $null unless there is exactly one.
+function Get-NotArbCommit([byte[]]$Bytes) {
+    $found = @([System.Text.Encoding]::ASCII.GetString($Bytes).Split("`n") | Where-Object { $_ -cmatch ('^(0000)?[0-9a-f]{44} refs/heads/' + [regex]::Escape($NotArbBranch) + '\z') })
+    if ($found.Count -ne 1) { return $null }
+    return $found[0].Substring($found[0].IndexOf(' ') - 40, 40)
+}
+
+# Where the lists are read: the newest commit, else the branch, said. $Tmp is a folder to work in.
+function Get-NotArbNewestCommit([string]$Tmp) {
+    $refs = Join-Path $Tmp 'refs'
+    try {
+        # LIMIT: release::MAX_REFS, a line of some 60 bytes a release; STEP: 10 s, then the branch is read
+        Get-NotArbUrl "$NotArbBase/info/refs?service=git-upload-pack" $refs 262144 10000
+        $commit = Get-NotArbCommit ([System.IO.File]::ReadAllBytes($refs))
+        if ($null -ne $commit) { return $commit }
+    } catch { Write-Verbose $_.Exception.Message }
+    Write-NotArb 'GitHub did not say which release is the newest: taking its last copy of the list, which can be 5 minutes old'
+    return $NotArbBranch
+}
+
+# The body $In into the new file $Out; past $Max bytes, or once $Clock passes $Ms, a failure as it arrives.
+function Save-NotArbBody([System.IO.Stream]$In, [string]$Out, [int64]$Max, [string]$Url, [System.Diagnostics.Stopwatch]$Clock, [int]$Ms = $NotArbDownloadMs) {
     $file = [System.IO.File]::Open($Out, [System.IO.FileMode]::CreateNew)
     try {
         $buf = New-Object byte[] 65536
@@ -326,7 +358,7 @@ function Save-NotArbBody([System.IO.Stream]$In, [string]$Out, [int64]$Max, [stri
         while (($n = $In.Read($buf, 0, $buf.Length)) -gt 0) {
             $total += $n
             if ($total -gt $Max) { Stop-NotArb "$Url sent more than $Max bytes" }
-            if ($Clock.ElapsedMilliseconds -gt $script:NotArbDownloadMs) { Stop-NotArb "$Url took longer than $($script:NotArbDownloadMs / 1000) s" }
+            if ($Clock.ElapsedMilliseconds -gt $Ms) { Stop-NotArb "$Url took longer than $($Ms / 1000) s" }
             $file.Write($buf, 0, $n)
         }
     } finally { $file.Dispose() }
@@ -362,127 +394,118 @@ function Write-NotArbFile([string]$Path, [byte[]]$Bytes) {
     } finally { $f.Dispose() }
 }
 
-# The floor of the build whose `version` line is $Line (D14): the test floor for a pre-release, which follows the test channel, else
-# the stable one, or the test one where this copy knows no stable release; $null for another program's line or a copy with no floor.
-function Get-NotArbFloorFor([string]$Line) {
-    if ($Line -cnotmatch ('^' + [regex]::Escape($script:NotArbProgram) + ' ([^ ]+) ')) { return $null }
-    $want = $script:NotArbMinSeq
-    if ($Matches[1] -cmatch '-(alpha|beta)\.' -or $want -ceq '') { $want = $script:NotArbMinTestSeq }
-    if (-not (Test-NotArbSeq $want)) { return $null }
-    return $want
-}
-
 function Install-NotArb {
     $ErrorActionPreference = 'Stop'
-    $prog = $script:NotArbProgram
-    $base = Get-NotArbProgramBase
-    if ($null -eq $base) { Stop-NotArb ('this copy of the installer names no program it installs: install with ' + $script:NotArbInstallAt + '/windows') }
     $usage = 'usage: install.ps1 [-Login CODE]   (-Login: then log this server in with the code notarb.com''s Add Server window shows)'
-    if ($prog -cne 'notarb') { $usage = 'usage: link.ps1   (it takes no words)' }
     $words = @($args)
-    $channel = 'stable'
-    if ($script:NotArbMinSeq -ceq '') { $channel = 'test' }
-    if ($words.Count -gt 0 -and ($words[0] -eq '-Test' -or $words[0] -eq '--test')) {
-        $channel = 'test'
-        $words = @($words | Select-Object -Skip 1)
+    $track = 'main'
+    if ($words.Count -gt 0) {
+        $asked = Get-NotArbAskedTrack ([string]$words[0])
+        if ($null -ne $asked) {
+            $track = $asked
+            $words = @($words | Select-Object -Skip 1)
+        }
     }
     $code = ''
     # never repeated: the line may hold a secret pasted by mistake
-    if ($prog -ceq 'notarb' -and $words.Count -eq 2 -and ($words[0] -eq '-Login' -or $words[0] -eq '--login') -and $words[1] -cmatch '^[^-]') {
+    if ($words.Count -eq 2 -and ($words[0] -eq '-Login' -or $words[0] -eq '--login') -and $words[1] -cmatch '^[^-]') {
         $code = [string]$words[1]
     } elseif ($words.Count -ne 0) {
         Stop-NotArb $usage
     }
-    if ($channel -eq 'test') {
-        $floor = $script:NotArbMinTestSeq
-        $list = "$script:NotArbBase/$base/test/manifest"
-    } else {
-        $floor = $script:NotArbMinSeq
-        $list = "$script:NotArbBase/$base/manifest"
-    }
-    if (-not ((Test-NotArbSeq $script:NotArbMinTestSeq) -and (Test-NotArbSeq $floor))) { Stop-NotArb ('this copy of the installer was not published by NotArb''s release tool: install with ' + $script:NotArbInstallAt + '/windows') }
+    $list = "$track.txt"
+    # one count of numbers runs through every track, and another's newest can be below main's: this copy knows a floor for main alone
+    $floor = $NotArbMinSeq
+    if (-not (Test-NotArbSeq $floor)) { Stop-NotArb ('this copy of the installer was not published by NotArb''s release tool: install with ' + $NotArbInstallAt + '/windows') }
     if (-not (Test-NotArbWindows)) { Stop-NotArb 'this installer is for Windows (on macOS and Linux: install.sh)' }
-    if (-not [Environment]::Is64BitOperatingSystem) { Stop-NotArb "$prog is built for 64-bit Windows only" }
+    if (-not [Environment]::Is64BitOperatingSystem) { Stop-NotArb "notarb is built for 64-bit Windows only" }
     $arch = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE')
     $wow = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITEW6432')
     if ($wow) { $arch = $wow }
-    if ($arch -and $arch -ne 'AMD64') { Stop-NotArb "no $prog build for a $arch CPU on Windows" }
+    if ($arch -and $arch -ne 'AMD64') { Stop-NotArb "no notarb build for a $arch CPU on Windows" }
     if (-not (Test-EdKnowsAnswer)) { Stop-NotArb 'this machine''s Ed25519 check does not give RFC 8032''s known answer: nothing was fetched' }
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('notarb-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
-        try { Get-NotArbUrl $list (Join-Path $tmp 'manifest') $script:NotArbMaxManifest } catch { Stop-NotArb "could not fetch the release list from $script:NotArbBase ($($_.Exception.Message))" }
-        try { $lines = Get-NotArbCheckedList ([System.IO.File]::ReadAllBytes((Join-Path $tmp 'manifest'))) $script:NotArbPublishKey } catch {
+        $commit = Get-NotArbNewestCommit $tmp
+        try { Get-NotArbUrl "$NotArbBase/raw/$commit/$list" (Join-Path $tmp 'manifest') $NotArbMaxManifest } catch {
+            # GitHub's own word that its newest commit has no such file, and nothing less than that
+            if ($track -cne 'main' -and $commit -cne $NotArbBranch -and (Test-NotArbNotFound $_.Exception)) { Stop-NotArb "there is no version called ${track}: nothing was installed" }
+            Stop-NotArb "could not fetch the release list from $NotArbBase ($($_.Exception.Message)): check this machine's connection, or try again later (www.githubstatus.com says if GitHub is down). Nothing was installed"
+        }
+        try { $lines = Get-NotArbCheckedList ([System.IO.File]::ReadAllBytes((Join-Path $tmp 'manifest'))) $NotArbPublishKey } catch {
             Write-NotArb $_.Exception.Message.Replace('notarb install: ', '')
-            Stop-NotArb "the release list from $script:NotArbBase was refused: nothing was downloaded, run or installed"
+            Stop-NotArb "the release list from $NotArbBase was refused: nothing was downloaded, run or installed"
         }
         $version = Get-NotArbListVersion $lines
         if ($null -eq $version) { Stop-NotArb 'the release list names no version' }
-        if ((Get-NotArbListChannel $lines) -cne $channel) { Stop-NotArb "the release list from $script:NotArbBase is not the $channel channel's: nothing was downloaded, run or installed" }
+        if ((Get-NotArbListTrack $lines) -cne $track) { Stop-NotArb "the release list from $NotArbBase is not the $track version's: nothing was downloaded, run or installed" }
         $seq = Get-NotArbListSeq $lines
         if ($null -eq $seq) { Stop-NotArb 'the release list names no seq' }
-        if (-not (Test-NotArbSeqAtLeast $seq $floor)) {
-            Stop-NotArb "the release list from $script:NotArbBase is release $seq, older than release $floor this installer knows of: nothing was downloaded, run or installed (if that release came out in the last minutes, run this again shortly)"
+        if ($track -ceq 'main' -and -not (Test-NotArbSeqAtLeast $seq $floor)) {
+            Stop-NotArb "the release list from $NotArbBase is release $seq, older than release $floor this installer knows of: nothing was downloaded, run or installed (if that release came out in the last minutes, run this again shortly)"
         }
         if (-not $env:USERPROFILE) { Stop-NotArb 'USERPROFILE is not set: no folder to install in' }
         $bin = Join-Path (Join-Path $env:USERPROFILE '.notarb') 'bin'
-        $exe = Join-Path $bin "$prog.exe"
-        $seqFile = Join-Path $bin "$prog.seq"
+        $exe = Join-Path $bin "notarb.exe"
+        $seqFile = Join-Path $bin "notarb.seq"
         if (Test-Path -LiteralPath $seqFile) {
             $had = Get-NotArbInstalledSeq $seqFile
             if ($null -eq $had) { Stop-NotArb "$seqFile is damaged: remove it, then run this again" }
-            if (-not (Test-NotArbSeqAtLeast $seq $had)) { Stop-NotArb "the release list from $script:NotArbBase is release $seq, older than release $had installed here: nothing was downloaded, run or installed" }
+            if (-not (Test-NotArbSeqAtLeast $seq $had)) { Stop-NotArb "the release list from $NotArbBase is release $seq, older than release $had installed here: nothing was downloaded, run or installed" }
         }
         $build = Get-NotArbWindowsBuild $lines
-        if ($null -eq $build) { Stop-NotArb "$prog $version has no build for Windows x86_64" }
+        if ($null -eq $build) { Stop-NotArb "notarb $version has no build for Windows x86_64" }
         $size = $build[0]
         $sha = $build[1]
-        $name = "$prog-windows-x86_64-v1.exe"
+        $name = "notarb-windows-x86_64-v1.exe"
 
         if ($code -and (Test-Path -LiteralPath $exe)) {
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -eq $sha) {
                 Write-NotArb "notarb $version is installed here already"
             } else {
                 Write-NotArb 'updating the notarb installed here'
-                $ran = Invoke-NotArb $exe @('update')
+                $ran = Invoke-NotArb $exe @('update', "--$track")
                 if ($ran[0] -ne 0) { Stop-NotArb 'the notarb installed here did not update: not logged in' }
                 # its update fetched the list again and held it to its own record alone; the host could answer that fetch with an older list
-                $ran = Invoke-NotArb $exe @('version')
-                $want = Get-NotArbFloorFor ($ran[1].Trim())
-                if ($null -eq $want) { Stop-NotArb 'the notarb installed here is not one this installer knows a release of: not logged in' }
                 $now = $null
                 if (Test-Path -LiteralPath $seqFile) { $now = Get-NotArbInstalledSeq $seqFile }
                 if ($null -eq $now) { Stop-NotArb 'the notarb installed here did not record the release it is: not logged in' }
-                if (-not (Test-NotArbSeqAtLeast $now $want)) { Stop-NotArb "the notarb installed here is release $now, older than release $want this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)" }
+                if ($track -ceq 'main' -and -not (Test-NotArbSeqAtLeast $now $floor)) { Stop-NotArb "the notarb installed here is release $now, older than release $floor this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)" }
             }
             Invoke-NotArbLogin $exe $code
             return
         }
 
-        Write-NotArb "downloading $prog $version for Windows x86_64"
-        $got = Join-Path $tmp "$prog.exe"
-        # the path is made from the signed seq and version (release::Program::build_path): one URL is one set of bytes forever (#31)
-        try { Get-NotArbUrl "$script:NotArbBase/$base/$version/$seq/$name" $got $size } catch { Stop-NotArb "could not fetch $name ($($_.Exception.Message))" }
+        Write-NotArb "downloading notarb $version for Windows x86_64"
+        $got = Join-Path $tmp "notarb.exe"
+        # the address is made from the signed version (release::build_path): a version is released once, so it is one set of
+        # bytes forever (#31, #168)
+        try { Get-NotArbUrl "$NotArbBase/releases/download/v$version/$name" $got $size } catch { Stop-NotArb "could not fetch $name ($($_.Exception.Message))" }
         if ((Get-Item -LiteralPath $got).Length -ne $size) { Stop-NotArb "$name is not the size the release list says" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $got).Hash.ToLowerInvariant() -ne $sha) { Stop-NotArb "$name is not the build the release list names" }
         $ran = Invoke-NotArb $got @('version')
-        if ($ran[0] -ne 0 -or -not $ran[1].StartsWith("$prog $version ")) { Stop-NotArb "the downloaded build is not $prog $version" }
-        $ran = Invoke-NotArb $got @('update', '--check', '--from', $script:NotArbBase)
-        if ($ran[0] -ne 0) { Stop-NotArb "$prog refused the release list: nothing was installed" }
+        if ($ran[0] -ne 0 -or -not $ran[1].StartsWith("notarb $version ")) { Stop-NotArb "the downloaded build is not notarb $version" }
+        $ran = Invoke-NotArb $got @('update', '--check', "--$track", '--from', $NotArbBase)
+        if ($ran[0] -ne 0) { Stop-NotArb "notarb refused the release list: nothing was installed" }
+
+        # asked of the checked build before it is installed: with a code or without: on a machine that has the Java NotArb it says so,
+        # and is not put ahead of it on the PATH
+        Confirm-NotArbLogin $got
 
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
         # written beside the program under a name of its own, then put in place by renames: a running .exe can be renamed, not
-        # written over (Windows), and is kept as <program>.old.exe, the name the program's own update keeps it under (update::swap)
-        $part = Join-Path $bin (".$prog." + [Guid]::NewGuid().ToString('N') + '.exe')
-        $seqPart = Join-Path $bin (".$prog." + [Guid]::NewGuid().ToString('N') + '.seq')
-        $old = Join-Path $bin "$prog.old.exe"
+        # written over (Windows), and is kept as notarb.old.exe, the name the program's own update keeps it under (update::swap)
+        $part = Join-Path $bin (".notarb." + [Guid]::NewGuid().ToString('N') + '.exe')
+        $seqPart = Join-Path $bin (".notarb." + [Guid]::NewGuid().ToString('N') + '.seq')
+        $old = Join-Path $bin "notarb.old.exe"
         try {
             Write-NotArbFile $part ([System.IO.File]::ReadAllBytes($got))
             Write-NotArbFile $seqPart ([System.Text.Encoding]::ASCII.GetBytes("$seq`n"))
         } catch {
             Remove-Item -LiteralPath $part, $seqPart -Force -ErrorAction SilentlyContinue
-            Stop-NotArb "could not write $prog $version in ${bin}: nothing was installed"
+            Stop-NotArb "could not write notarb $version in ${bin}: nothing was installed"
         }
         if (Test-Path -LiteralPath $exe) {
             try {
@@ -490,13 +513,13 @@ function Install-NotArb {
                 [System.IO.File]::Move($exe, $old)
             } catch {
                 Remove-Item -LiteralPath $part, $seqPart -Force -ErrorAction SilentlyContinue
-                Stop-NotArb "could not move the $prog in $bin aside (is an older $prog still running?): the $prog there is unchanged"
+                Stop-NotArb "could not move the notarb in $bin aside (is an older notarb still running?): the notarb there is unchanged"
             }
         }
         try { [System.IO.File]::Move($part, $exe) } catch {
             if (Test-Path -LiteralPath $old) { [System.IO.File]::Move($old, $exe) }
             Remove-Item -LiteralPath $part, $seqPart -Force -ErrorAction SilentlyContinue
-            Stop-NotArb "could not put $prog $version in place in ${bin}: the $prog there is unchanged"
+            Stop-NotArb "could not put notarb $version in place in ${bin}: the notarb there is unchanged"
         }
         # the binary first: a seq above the build in place would hold its own release back from it
         try {
@@ -504,15 +527,23 @@ function Install-NotArb {
             if (Test-Path -LiteralPath $seqFile) { [System.IO.File]::Replace($seqPart, $seqFile, [NullString]::Value) } else { [System.IO.File]::Move($seqPart, $seqFile) }
         } catch {
             Remove-Item -LiteralPath $seqPart -Force -ErrorAction SilentlyContinue
-            Stop-NotArb "$prog $version is installed, but its release could not be recorded in $seqFile"
+            Stop-NotArb "notarb $version is installed, but its release could not be recorded in $seqFile"
         }
+        try { [System.IO.File]::WriteAllText((Join-Path $bin "notarb.track"), "$track`n") } catch { Stop-NotArb "notarb $version is installed, but the version it follows could not be recorded beside it" }
         Add-NotArbPath $bin
         Write-NotArb "installed $exe (use that full path in scheduled tasks and services)"
-        Write-NotArb "open a new terminal for $prog to be on your PATH"
-        if ($code) { Invoke-NotArbLogin $exe $code }
+        Write-NotArb "open a new terminal for notarb to be on your PATH"
+        # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
+        if ($code) { Invoke-NotArbLogin $exe $code } else { Write-NotArb "if your AI asked for this, you are done: it goes on from here. No server was started: you add one only if you want one" }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+# Whether the notarb at $Exe may be this machine's (#162, #165); it says at this console why not (its output never collected, as the login's).
+function Confirm-NotArbLogin([string]$Exe) {
+    & $Exe login --check
+    if ($LASTEXITCODE -ne 0) { Stop-NotArb 'nothing was installed' }
 }
 
 # `notarb login CODE` with the notarb at $Exe, at this console: the account it names and its [y/N] question reach the user only while
