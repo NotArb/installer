@@ -40,7 +40,7 @@ $NotArbInstallAt = 'https://install.notarb.com'
 $NotArbPublishKey = '091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad62aa'
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.ps1 is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14, notarb-pub #25)
-$NotArbMinSeq = '3'
+$NotArbMinSeq = '4'
 # SETTING: install.sh's NOTARB_OPTION_WORDS (a test holds the two equal)
 $NotArbOptionWords = 'check details from help link login switch version yes'
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
@@ -610,8 +610,8 @@ function Install-NotArb {
         }
         Write-NotArb ''
         # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
-        Write-NotArb 'Did your AI ask for this? Then you are done.'
-        if ($before) { Write-NotArb 'If NotArb is running here: notarb restart' } else { Write-NotArb 'If not, open a new terminal and run: notarb' }
+        if ($before) { Write-NotArb 'If NotArb is running here: notarb restart' } else { Write-NotArb 'Go back to your Dashboard, or to your AI.' }
+        if (-not [Console]::IsErrorRedirected) { Write-NotArb '' }
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }

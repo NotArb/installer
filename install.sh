@@ -54,7 +54,7 @@ NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad6
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
 # notarb-pub #25)
-NOTARB_MIN_SEQ=3
+NOTARB_MIN_SEQ=4
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
@@ -65,6 +65,11 @@ NOTARB_MARK="# added by the NotArb installer"
 # One line of the screen, or an empty one; all of it goes to stderr.
 say() {
     printf '%s\n' "${1:+  $1}" >&2
+}
+
+# The end of the screen: at a terminal, the empty line before the prompt comes back, as notarb's own.
+last() {
+    [ ! -t 2 ] || say ""
 }
 
 # A step that is done: a tick where this terminal shows UTF-8, else "ok"; green at a terminal, unless NO_COLOR is set. The same as notarb's
@@ -98,6 +103,7 @@ die() {
         say ""
         printf '%s\n' "$part_" | sed 's/^./  &/' >&2
     done
+    last
     exit 1
 }
 
@@ -682,12 +688,12 @@ This server was not logged in." "If a new version came out in the last minutes, 
     [ -z "$code" ] || log_in "$bin/notarb" "$code"
     say ""
     # notarb-pub #170: a person whose AI wanted it is not sent to set up a server
-    say "Did your AI ask for this? Then you are done."
     if [ -n "$before" ]; then
         say "If NotArb is running here: notarb restart"
     else
-        say "If not, open a new terminal and run: notarb"
+        say "Go back to your Dashboard, or to your AI."
     fi
+    last
 }
 
 [ "${NOTARB_INSTALL_TEST:-}" = 1 ] || main "$@"
