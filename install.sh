@@ -1,119 +1,584 @@
-#!/bin/bash
+#!/bin/sh
+# NotArb's installer for macOS and Linux:
+#   curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL $NOTARB_INSTALL_AT/unix | sh
+#
+# What a first install trusts (docs/threats.md T1, D10): this script, as the site served it, and nothing it downloads before
+# that is checked. The release list is taken only once its signature holds against NOTARB_PUBLISH_KEY below (the publish key
+# compiled into notarb). Only then is the build checked against its line in the list (size and sha256), and only then run:
+# `notarb version`, then `notarb update --check`, which checks the list again with the binary's own code. The Ed25519 check is
+# OpenSSL 3's, else Perl's (Digest::SHA and Math::BigInt, in macOS's own Perl) below; either must first tell RFC 8032's known
+# answer from a broken one. A machine with neither installs nothing.
+#
+# A first install also refuses a list older than the newest release this copy knows of (NOTARB_MIN_SEQ, written in by the release
+# tool) or than one this machine already installed, and records the list's seq for notarb's own updates (D14, T3). A notarb that
+# --login has update itself is held to the same floor before it logs in.
+#
+# Nothing runs until the last line calls main: a download cut short defines functions at most, and runs nothing (T13).
+#
+# With --switch (`... | sh -s -- --switch`, Linux), the checked build is not installed in ~/.notarb: it switches the Java NotArb
+# running on this machine to itself (`notarb switch-from-java`, notarb-pub #54), which keeps the Java NotArb beside it for
+# `notarb back-to-java`, or refuses and changes nothing.
+#
+# Which release: the newest there is. While NotArb has no stable release (NOTARB_MIN_SEQ empty below) that is the test channel's list,
+# its pre-releases (2.0.0-alpha.N, -beta.N) and later the stable ones (notarb-pub #7); from the first stable release on, the stable
+# list alone. This copy decides it before anything is fetched: a list that cannot be fetched, or fails a check, ends the install and
+# never moves it to the other list, or whoever is between here and the host could choose the channel (threats.md D14). `--test` first
+# asks for the test channel's list whatever is out; no text a user reads names it.
+#
+# With --login CODE (`... | sh -s -- --login CODE`, the line notarb.com's Add Server window shows), NotArb is installed, then
+# `notarb login CODE` logs this server in and starts it (notarb-pub #77). Where this very build is installed already, no build is
+# downloaded; where an older one is, it updates itself (`notarb update`, its own checked path), then logs in. Not with --switch.
+#
+# The same script installs notarb-link, the program an AI runs to reach its user's NotArb (notarb-pub #17 unit 4): the release tool
+# serves a copy whose NOTARB_PROGRAM line says notarb-link as /link.sh. It installs from notarb-link's own signed lists, whose first
+# line is its own (threats.md T18), with the same checks, into the same ~/.notarb/bin, under its own name and notarb-link.seq; no
+# --switch or --login there.
 
-JAVA_LINUX_AARCH64_URL="https://download.oracle.com/java/25/latest/jdk-25_linux-aarch64_bin.tar.gz"
-JAVA_LINUX_X64_URL="https://download.oracle.com/java/25/latest/jdk-25_linux-x64_bin.tar.gz"
-JAVA_MAC_AARCH64_URL="https://download.oracle.com/java/25/latest/jdk-25_macos-aarch64_bin.tar.gz"
-JAVA_MAC_X64_URL="https://download.oracle.com/java/25/latest/jdk-25_macos-x64_bin.tar.gz"
+# SETTING: the operator's release host, set here alone: notarb's update::DEFAULT_FROM is this line, read at its build
+# (NotArb-Port/web-backend #1, ask 31: releases.notarb.com until the operator says otherwise)
+NOTARB_BASE="https://releases.notarb.com"
+# SETTING: the address people and AIs install from, set here alone: every text of NotArb's that gives it reads this line at its build
+# (release::INSTALL_AT, notarb-pub #158). /unix is this script, /windows install.ps1, /link and /link-windows notarb-link's two: each
+# one redirect to its file in the public repository NotArb/installer, which the release host watches (web-backend's releases::watch)
+NOTARB_INSTALL_AT="https://install.notarb.com"
+# SETTING: the program this copy installs: notarb here; the release tool writes notarb-link into the copy it serves as /link.sh
+NOTARB_PROGRAM=notarb
+# SETTING: the operator's publish key, the one key a release list is checked against: notarb's release::PUBLISH_KEY
+# is read from this line; signer/publish-key.sh changes it (notarb-pub #136)
+NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad62aa
+# STEP: the newest release's seq of NOTARB_PROGRAM when this copy was published, written in by `cargo xtask release` (its
+# <out>/site/install.sh, or link.sh, is the copy the static site serves). Empty here, in the repository: a copy without it installs
+# nothing (D14, notarb-pub #25)
+NOTARB_MIN_SEQ=
+# STEP: the same for the test channel's list (notarb-pub #7), written in by every release
+NOTARB_MIN_TEST_SEQ=1
+# LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
+NOTARB_MAX_MANIFEST=65536
+# LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
+# release-build.sh, which reads this line, refuses a build needing a newer one
+NOTARB_MIN_GLIBC=2.24
+NOTARB_MARK="# added by the NotArb installer"
 
-# Fetch latest release (assumes single .jar asset)
-RELEASE_JSON=$(curl -fsS https://api.github.com/repos/NotArb/installer/releases/latest)
-JAR_URL=$(echo "$RELEASE_JSON" | grep -o '"browser_download_url": *"[^"]*\.jar"' | grep -o 'https://[^"]*')
-JAR_NAME="$(basename "$JAR_URL")"
+say() {
+    printf 'notarb install: %s\n' "$*" >&2
+}
 
-if [[ -z "$JAR_URL" ]]; then
-  echo "Failed to fetch latest release!"
-  exit 1
-fi
-
-download_file() {
-  local url="$1"
-  local output="$2"
-
-  if command -v curl >/dev/null 2>&1; then
-    curl -Lo "$output" "$url"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -O "$output" "$url"
-  else
-    echo "Error: Neither wget nor curl is installed."
+die() {
+    say "$*"
     exit 1
-  fi
 }
 
-install() {
-  local java_url="$1"
-
-  caller_dir=$(pwd)
-
-  notarb_home="${XDG_DATA_HOME:-$HOME/.local/share}/notarb"
-  mkdir -p "$notarb_home"
-  cd "$notarb_home"
-
-  pwd
-
-  echo ""
-  echo "Downloading Java..."
-  echo "$java_url"
-
-  rm -rf java # forcibly remove all installed java's
-
-  mkdir java
-
-  cd java
-
-  temp_jdk_archive=$(mktemp java_archive_XXXXXXXXX)
-
-  download_file "$java_url" "$temp_jdk_archive" || { echo ""; echo "Failed to download Java!"; exit 1; }
-
-  jdk_folder_name=$(tar -tf "$temp_jdk_archive" | grep -om1 'jdk[^/]*')
-
-  tar -xzf "$temp_jdk_archive" || { echo ""; echo "Failed to extract Java archive!"; rm -f "$temp_jdk_archive"; exit 1; }
-
-  mv -f "$temp_jdk_archive" "$jdk_folder_name.tmp"
-
-  if [[ -d "$jdk_folder_name/Contents/Home" ]]; then
-    java_home="$(pwd)/$jdk_folder_name/Contents/Home"
-  else
-    java_home="$(pwd)/$jdk_folder_name"
-  fi
-
-  cd ..
-
-  echo ""
-  echo "Downloading NotArb..."
-  echo "$JAR_URL"
-
-  rm -f .notarb-*.jar
-
-  jar_file=".$JAR_NAME"
-
-  download_file "$JAR_URL" "$jar_file" || { echo ""; echo "Failed to download NotArb!"; exit 1; }
-
-  echo ""
-
-  cd "$caller_dir"
-
-  "$java_home/bin/java" -cp "$notarb_home/$jar_file" com.notarb.Main finish-install
+# The program's release list's first line and its folder on the release host (release::Program's), from NOTARB_PROGRAM.
+program_header() {
+    case "$NOTARB_PROGRAM" in
+        notarb) echo notarb-release-v2 ;;
+        notarb-link) echo notarb-link-release-v1 ;;
+        *) return 1 ;;
+    esac
 }
 
-kernel=$(uname -s | tr '[:upper:]' '[:lower:]')
+program_base() {
+    case "$NOTARB_PROGRAM" in
+        notarb) echo release/v2 ;;
+        notarb-link) echo release/link/v1 ;;
+        *) return 1 ;;
+    esac
+}
 
-if [[ "$kernel" == *"linux"* ]]; then
-  os="linux"
-elif [[ "$kernel" == *"darwin"* ]]; then
-  os="mac"
-else
-  echo "Unsupported OS: $kernel"
-   exit 1
-fi
+# The OS's name in the release list, from `uname -s`.
+os_from_uname() {
+    case "$1" in
+        Linux) echo linux ;;
+        Darwin) echo macos ;;
+        *) return 1 ;;
+    esac
+}
 
-arch=$(uname -m | tr '[:upper:]' '[:lower:]')
-if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
-   arch="aarch64"
-else
-   arch="x64"
-fi
+# The CPU's name in the release list. On macOS, the second argument is `sysctl -n hw.optional.arm64`: under Rosetta, uname -m
+# says x86_64 on an arm64 Mac, which runs the arm64 build natively.
+arch_from_uname() {
+    if [ "${2:-}" = 1 ]; then
+        echo aarch64
+        return 0
+    fi
+    case "$1" in
+        x86_64 | amd64) echo x86_64 ;;
+        aarch64 | arm64) echo aarch64 ;;
+        *) return 1 ;;
+    esac
+}
 
-case "$os-$arch" in
-  linux-aarch64)
-    install "$JAVA_LINUX_AARCH64_URL"
-  ;;
-  linux-x64)
-    install "$JAVA_LINUX_X64_URL"
-  ;;
-  mac-aarch64)
-    install "$JAVA_MAC_AARCH64_URL"
-  ;;
-  mac-x64)
-    install "$JAVA_MAC_X64_URL"
-  ;;
-esac
+# macOS's sysctl feature names (machdep.cpu.features, leaf7_features, extfeatures) in Linux's /proc/cpuinfo spelling.
+mac_flags() {
+    tr '[:upper:]' '[:lower:]' | tr '[:blank:]' '\n' | sed -e 's/^sse3$/pni/' -e 's/^sse4\.1$/sse4_1/' -e 's/^sse4\.2$/sse4_2/' \
+        -e 's/^avx1\.0$/avx/' -e 's/^lzcnt$/abm/' | tr '\n' ' '
+}
+
+# The x86-64 level (1-4) a CPU with these /proc/cpuinfo flags supports: each level needs all of its own and every level's below.
+# The sets are crates/update/src/cpu.rs's, so this script and the binary pick the same build (pni is SSE3, abm is LZCNT).
+x86_level() {
+    flags=" $1 "
+    level=1
+    for set in "cx16 popcnt pni ssse3 sse4_1 sse4_2" \
+        "avx avx2 bmi1 bmi2 f16c fma abm movbe xsave" \
+        "avx512f avx512bw avx512cd avx512dq avx512vl"; do
+        for f in $set; do
+            case "$flags" in
+                *" $f "*) ;;
+                *)
+                    echo "$level"
+                    return 0
+                    ;;
+            esac
+        done
+        level=$((level + 1))
+    done
+    echo "$level"
+}
+
+# The release list's version, if its third line is `version X.Y.Z` or a pre-release of it, X.Y.Z-alpha.N or X.Y.Z-beta.N; $1 is its
+# signed lines (check_list).
+manifest_version() {
+    sed -n '3s/^version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p
+3s/^version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-alpha\.[1-9][0-9]*\)$/\1/p
+3s/^version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*-beta\.[1-9][0-9]*\)$/\1/p' "$1"
+}
+
+# The release list's channel, if its fourth line is `channel stable` or `channel test`; $1 is its signed lines (check_list).
+manifest_channel() {
+    sed -n '4s/^channel stable$/stable/p
+4s/^channel test$/test/p' "$1"
+}
+
+# The release list's seq, if its second line is `seq N`; $1 is its signed lines (check_list).
+manifest_seq() {
+    sed -n '2s/^seq \([0-9][0-9]*\)$/\1/p' "$1"
+}
+
+# Whether $1 is a seq as notarb writes one: decimal, no leading zero, from 1 to 20 digits (u64).
+is_seq() {
+    case "$1" in
+        "" | 0* | *[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 20 ]
+}
+
+# Whether the seq $1 is at least the seq $2, compared as decimals of any length (sh and awk numbers lose digits past 2^53).
+seq_at_least() {
+    LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { exit !(length(a) > length(b) || (length(a) == length(b) && (a "") >= (b ""))) }'
+}
+
+# The seq recorded in the file $1, as notarb's swap::installed_seq reads it: the seq and one LF, nothing else. Fails if it is not.
+seq_in() {
+    n=$(cat "$1") || return 1
+    is_seq "$n" && [ "$(wc -c <"$1" | tr -d ' ')" = $((${#n} + 1)) ] && [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" = 0a ] || return 1
+    echo "$n"
+}
+
+# "level size sha256" of this machine's build in the release list's signed lines $1: its OS and CPU and, on x86-64, the highest level listed at
+# or below the CPU's ($4). Fails if there is none.
+pick_line() {
+    awk -v os="$2" -v arch="$3" -v cpu="${4:-0}" '
+        $1 == "file" && $2 == os && $3 == arch && NF == 6 && $5 ~ /^[0-9]+$/ && $6 ~ /^[0-9a-f]+$/ && length($6) == 64 {
+            if (arch == "aarch64" && $4 == "-") { best = 0; line = $4 " " $5 " " $6 }
+            else if (arch == "x86_64" && $4 ~ /^v[1-4]$/) {
+                n = substr($4, 2) + 0
+                if (n <= cpu && n > best) { best = n; line = $4 " " $5 " " $6 }
+            }
+        }
+        END { if (line == "") exit 1; print line }
+    ' "$1"
+}
+
+# The build's file name: the same as notarb's own update::file_path makes, notarb-<os>-<arch>[-v<level>].
+build_name() {
+    if [ "$3" = - ]; then
+        echo "$NOTARB_PROGRAM-$1-$2"
+    else
+        echo "$NOTARB_PROGRAM-$1-$2-$3"
+    fi
+}
+
+# The bytes of the lowercase hex $1, on stdout.
+unhex() {
+    case "$1" in
+        "" | *[!0-9a-f]*) return 1 ;;
+    esac
+    [ $((${#1} % 2)) = 0 ] || return 1
+    # shellcheck disable=SC2059 # the format is octal escapes made just here from checked hex, and nothing else
+    printf "$(printf '%s' "$1" | awk '{ for (i = 1; i < length($0); i += 2) printf "\\%03o", (index("0123456789abcdef", substr($0, i, 1)) - 1) * 16 + index("0123456789abcdef", substr($0, i + 1, 1)) - 1 }')"
+}
+
+# Whether the Ed25519 signature $2 by the key $1 (hex both) holds on the file $3, by OpenSSL 3; $4 is a folder to work in.
+verify_openssl() {
+    command -v openssl >/dev/null 2>&1 || return 2
+    # the DER head of an Ed25519 public key (RFC 8410), the key's 32 bytes after it
+    unhex "302a300506032b6570032100$1" >"$4/key.der" && unhex "$2" >"$4/sig.bin" || return 2
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$4/key.der" -rawin -in "$3" -sigfile "$4/sig.bin" >/dev/null 2>&1
+}
+
+# The same check in Perl, RFC 8032's verification (section 5.1.7) with Math::BigInt, for a machine whose OpenSSL has no Ed25519
+# (macOS's LibreSSL): S below the group order, both points decoded strictly and neither of small order, then [S]B = R + [k]A.
+verify_perl() {
+    command -v perl >/dev/null 2>&1 || return 2
+    perl - "$1" "$2" "$3" <<'PERL'
+use strict;
+use warnings;
+eval { require Digest::SHA; require Math::BigInt; 1 } or exit 2;
+my ($pubhex, $sighex, $file) = @ARGV;
+open(my $fh, '<:raw', $file) or exit 2;
+my $msg = do { local $/; <$fh> };
+$msg = '' unless defined $msg;
+close $fh;
+my $p = Math::BigInt->new(2)->bpow(255)->bsub(19);
+my $L = Math::BigInt->new(2)->bpow(252)->badd('27742317777372353535851937790883648493');
+sub md { my $x = $_[0] % $p; return $x }
+sub inv { return $_[0]->copy->bmodpow($p - 2, $p) }
+my $d = md(Math::BigInt->new(-121665) * inv(Math::BigInt->new(121666)));
+my $I = Math::BigInt->new(2)->bmodpow(($p - 1) / 4, $p);
+sub num { return Math::BigInt->new('0x' . unpack('H*', scalar reverse $_[0])) }
+sub add {
+    my ($X1, $Y1, $Z1, $T1) = @{$_[0]};
+    my ($X2, $Y2, $Z2, $T2) = @{$_[1]};
+    my $A = md(($Y1 - $X1) * ($Y2 - $X2));
+    my $B = md(($Y1 + $X1) * ($Y2 + $X2));
+    my $C = md($T1 * 2 * $d * $T2);
+    my $D = md($Z1 * 2 * $Z2);
+    my ($E, $F, $G, $H) = ($B - $A, $D - $C, $D + $C, $B + $A);
+    return [md($E * $F), md($G * $H), md($F * $G), md($E * $H)];
+}
+sub mul {
+    my ($k, $P) = @_;
+    my $Q = [Math::BigInt->new(0), Math::BigInt->new(1), Math::BigInt->new(1), Math::BigInt->new(0)];
+    for my $bit (split //, substr($k->as_bin, 2)) {
+        $Q = add($Q, $Q);
+        $Q = add($Q, $P) if $bit;
+    }
+    return $Q;
+}
+sub point {
+    my $n = num($_[0]);
+    my $sign = $n->copy->brsft(255);
+    my $y = $n - $sign * Math::BigInt->new(2)->bpow(255);
+    return undef if $y >= $p;
+    my $u = md($y * $y - 1);
+    my $v = md($d * $y * $y + 1);
+    my $x = md($u * $v ** 3 * ($u * $v ** 7)->bmodpow(($p - 5) / 8, $p));
+    my $vxx = md($v * $x * $x);
+    if ($vxx != $u) {
+        return undef if $vxx != md(-$u);
+        $x = md($x * $I);
+    }
+    return undef if $x->is_zero && $sign->is_one;
+    $x = $p - $x if ($x->is_odd ? 1 : 0) != ($sign->is_one ? 1 : 0);
+    return [$x, $y, Math::BigInt->new(1), md($x * $y)];
+}
+my ($pub, $sig) = (pack('H*', $pubhex), pack('H*', $sighex));
+exit 1 unless length($pub) == 32 && length($sig) == 64;
+my $A = point($pub) or exit 1;
+my $R = point(substr($sig, 0, 32)) or exit 1;
+# as verify_strict: neither point of small order ([8]P has x = 0 only for those)
+sub small { my $Q = $_[0]; $Q = add($Q, $Q) for 1 .. 3; return $Q->[0]->is_zero }
+exit 1 if small($A) || small($R);
+my $S = num(substr($sig, 32));
+exit 1 unless $S < $L;
+my $k = num(Digest::SHA::sha512(substr($sig, 0, 32) . $pub . $msg)) % $L;
+my $Bx = Math::BigInt->new('15112221349535400772501151409588531511454012693041857206046113283949847762202');
+my $By = Math::BigInt->new('46316835694926478169428394003475163141307993866256225615783033603165251855960');
+my $left = mul($S, [$Bx, $By, Math::BigInt->new(1), md($Bx * $By)]);
+my $right = add($R, mul($k, $A));
+exit(md($left->[0] * $right->[2]) == md($right->[0] * $left->[2]) && md($left->[1] * $right->[2]) == md($right->[1] * $left->[2]) ? 0 : 1);
+PERL
+}
+
+# Whether the check $1 tells a signature that holds from one that does not, on RFC 8032's TEST 2 (section 7.1: the message "r"):
+# it takes the signature, refuses it with S changed, and refuses it with S + L for S (the point equation still holds there: only a
+# check that S is below L refuses it); $2 is a folder to work in.
+knows_ed25519() {
+    known_key=3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c
+    known_sig=92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00
+    known_s_plus_l=92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daf52db7415978abc61b2c2eb6aeebfca0387b2eaeb4302aeeb00d291612bb0c10
+    printf r >"$2/known"
+    "$1" "$known_key" "$known_sig" "$2/known" "$2" || return 1
+    ! "$1" "$known_key" "${known_sig%00}01" "$2/known" "$2" || return 1
+    ! "$1" "$known_key" "$known_s_plus_l" "$2/known" "$2"
+}
+
+# The first Ed25519 check here that knows the answer: OpenSSL's, else Perl's; $1 is a folder to work in. Fails if none does.
+pick_verifier() {
+    for verifier in verify_openssl verify_perl; do
+        if knows_ed25519 "$verifier" "$1"; then
+            echo "$verifier"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Checks the release list $1 as notarb checks it, with the Ed25519 check $2, in the folder $3: plain text in one form, the publish
+# key's signature on every line above the last, the format's first line. Then its signed lines are $3/signed, the only text of the
+# list read after this. Says why it refuses.
+check_list() {
+    if [ "$(LC_ALL=C tr -d '\n -~' <"$1" | wc -c | tr -d ' ')" != 0 ] || [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
+        say "the release list is not plain text in its one canonical form"
+        return 1
+    fi
+    list_sig=$(sed -n '$s/^sig \([0-9a-f]\{128\}\)$/\1/p' "$1")
+    [ -n "$list_sig" ] || {
+        say "the release list's last line is not its signature"
+        return 1
+    }
+    sed '$d' "$1" >"$3/signed"
+    "$2" "$NOTARB_PUBLISH_KEY" "$list_sig" "$3/signed" "$3" || {
+        say "the release list's signature does not hold"
+        return 1
+    }
+    [ "$(sed -n 1p "$3/signed")" = "$(program_header)" ] || {
+        say "not $NOTARB_PROGRAM's release list of this format"
+        return 1
+    }
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    else
+        return 1
+    fi
+}
+
+# $1 into the file $2: https only, TLS 1.2 or later, no redirect followed, an HTTP error is a failure, and a body past $3 bytes is
+# a failure (curl stops it as it arrives, or by its declared length on a curl before 8.4: the size is checked again after).
+fetch() {
+    curl --proto '=https' --tlsv1.2 -fsS --max-time 300 --max-filesize "$3" -o "$2" "$1"
+}
+
+# The rc file of the user's shell ($1, as $SHELL names it) under home $2: bash's .bash_profile if it exists, else .bashrc.
+rc_file() {
+    case "${1##*/}" in
+        zsh) echo "$2/.zshrc" ;;
+        bash)
+            if [ -f "$2/.bash_profile" ]; then
+                echo "$2/.bash_profile"
+            else
+                echo "$2/.bashrc"
+            fi
+            ;;
+        *) echo "$2/.profile" ;;
+    esac
+}
+
+# ~/.notarb/env, and one marked line sourcing it in the shell's rc (never twice); fish gets its own conf.d file.
+add_to_path() {
+    home="$1"
+    shell="$2"
+    # shellcheck disable=SC2016 # $HOME and $PATH are for the user's shell to expand, at each start
+    printf '%s\n' 'case ":$PATH:" in' '    *":$HOME/.notarb/bin:"*) ;;' '    *) export PATH="$HOME/.notarb/bin:$PATH" ;;' 'esac' \
+        >"$home/.notarb/env"
+    if [ "${shell##*/}" = fish ]; then
+        mkdir -p "$home/.config/fish/conf.d"
+        # shellcheck disable=SC2016 # for fish to expand
+        printf '%s\n' "$NOTARB_MARK" 'fish_add_path -g $HOME/.notarb/bin' >"$home/.config/fish/conf.d/notarb.fish"
+        echo "$home/.config/fish/conf.d/notarb.fish"
+        return 0
+    fi
+    rc=$(rc_file "$shell" "$home")
+    if ! grep -qsF "$NOTARB_MARK" "$rc"; then
+        # shellcheck disable=SC2016 # for the user's shell to expand
+        printf '\n. "$HOME/.notarb/env" %s\n' "$NOTARB_MARK" >>"$rc"
+    fi
+    echo "$rc"
+}
+
+# This copy's floor for the build whose `version` line is $1 (D14): NOTARB_MIN_TEST_SEQ for a pre-release, which follows the test
+# channel, else NOTARB_MIN_SEQ, or the test one's where this copy knows no stable release (one count runs through both lists, so a
+# release newer than this copy is above it). Fails for another program's line, or in a copy with no floor.
+floor_for() {
+    case "$1" in
+        "$NOTARB_PROGRAM "*) ;;
+        *) return 1 ;;
+    esac
+    built=${1#"$NOTARB_PROGRAM "}
+    case "${built%% *}" in
+        *-alpha.* | *-beta.*) want=$NOTARB_MIN_TEST_SEQ ;;
+        *) want=${NOTARB_MIN_SEQ:-$NOTARB_MIN_TEST_SEQ} ;;
+    esac
+    is_seq "$want" || return 1
+    echo "$want"
+}
+
+# `notarb login CODE` with the notarb at $1, answered at the terminal where there is one (stdin is this script, under curl | sh);
+# exits with its code.
+log_in() {
+    ran=0
+    # in a subshell: a redirection that fails on `:` ends the whole shell in dash
+    if (: </dev/tty) 2>/dev/null; then
+        "$1" login "$2" </dev/tty || ran=$?
+    else
+        "$1" login "$2" || ran=$?
+    fi
+    exit "$ran"
+}
+
+# Whether this Linux's C library starts the builds, else why not. $1: what `getconf GNU_LIBC_VERSION` says ("glibc 2.31"; nothing
+# where there is no glibc); $2: the root folder, / outside the tests. A system that tells neither glibc nor musl goes on: the build
+# is run before it is installed.
+libc_problem() {
+    case "$1" in
+        "glibc "[0-9]*.[0-9]*)
+            printf '%s.%s\n' "$NOTARB_MIN_GLIBC" "${1#glibc }" | awk -F . '{ exit !($3 < $1 || ($3 == $1 && $4 < $2)) }' || return 0
+            echo "this Linux is too old for NotArb: it has glibc ${1#glibc }, and NotArb needs $NOTARB_MIN_GLIBC or newer (Debian 9, Ubuntu 18.04, RHEL 8 and later)"
+            ;;
+        *)
+            for l in "$2"lib/ld-musl-*; do
+                [ -e "$l" ] || continue
+                echo "NotArb does not run on this Linux: it uses the musl C library (as Alpine does), and NotArb needs glibc $NOTARB_MIN_GLIBC or newer (Debian 9, Ubuntu 18.04, RHEL 8 and later)"
+                return 0
+            done
+            ;;
+    esac
+}
+
+main() {
+    set -eu
+    switch=""
+    code=""
+    channel="stable"
+    [ -n "$NOTARB_MIN_SEQ" ] || channel="test"
+    prog=$NOTARB_PROGRAM
+    base=$(program_base) || die "this copy of the installer names no program it installs: install with $NOTARB_INSTALL_AT/unix"
+    usage="usage: install.sh [--switch | --login CODE]   (--switch: switch the Java NotArb running on this machine to this NotArb; --login: then log this server in with the code notarb.com's Add Server window shows)"
+    [ "$prog" = notarb ] || usage="usage: link.sh   (it takes no words)"
+    if [ "${1:-}" = --test ]; then
+        channel="test"
+        shift
+    fi
+    [ "$prog" = notarb ] || [ "$#" = 0 ] || die "$usage"
+    # never repeated: the line may hold a secret pasted by mistake
+    case " $* " in *" --switch "*) case " $* " in *" --login "*) die "--switch and --login go on separate runs: switch with --switch, then log in with \`notarb login CODE\`. Nothing was done." ;; esac ;;
+    esac
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--switch) switch=1 ;;
+        2:--login)
+            code=$2
+            case "$code" in -* | "") die "$usage" ;; esac
+            ;;
+        *) die "$usage" ;;
+    esac
+    if [ "$channel" = test ]; then
+        floor=$NOTARB_MIN_TEST_SEQ
+        list="$NOTARB_BASE/$base/test/manifest"
+    else
+        floor=$NOTARB_MIN_SEQ
+        list="$NOTARB_BASE/$base/manifest"
+    fi
+    { is_seq "$NOTARB_MIN_TEST_SEQ" && is_seq "$floor"; } ||
+        die "this copy of the installer was not published by NotArb's release tool: install with $NOTARB_INSTALL_AT/unix"
+    command -v curl >/dev/null 2>&1 || die "curl is needed"
+    os=$(os_from_uname "$(uname -s)") || die "this installer is for macOS and Linux (on Windows: install.ps1)"
+    arm=""
+    [ "$os" = macos ] && arm=$(sysctl -n hw.optional.arm64 2>/dev/null || true)
+    [ -z "$switch" ] || [ "$os" = linux ] || die "--switch is for Linux: the Java NotArb on $os is not switched yet"
+    arch=$(arch_from_uname "$(uname -m)" "$arm") || die "no $prog build for a $(uname -m) CPU"
+    if [ "$os" = linux ]; then
+        old=$(libc_problem "$(getconf GNU_LIBC_VERSION 2>/dev/null || true)" /)
+        [ -z "$old" ] || die "$old. Nothing was installed."
+    fi
+    cpu=""
+    if [ "$arch" = x86_64 ]; then
+        if [ "$os" = linux ]; then
+            flags=$(sed -n 's/^flags[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
+        else
+            flags=$(sysctl -n machdep.cpu.features machdep.cpu.leaf7_features machdep.cpu.extfeatures 2>/dev/null | mac_flags)
+        fi
+        cpu=$(x86_level "$flags")
+    fi
+
+    tmp=$(mktemp -d) || die "could not make a temp folder"
+    chmod 700 "$tmp"
+    trap 'rm -rf "$tmp"; [ -z "${part:-}" ] || rm -f "$part"' EXIT
+    verifier=$(pick_verifier "$tmp") ||
+        die "nothing here can check a release's Ed25519 signature: install OpenSSL 3 (or Perl with Digest::SHA and Math::BigInt), then run this again"
+    fetch "$list" "$tmp/manifest" "$NOTARB_MAX_MANIFEST" || die "could not fetch the release list from $NOTARB_BASE"
+    [ "$(wc -c <"$tmp/manifest" | tr -d ' ')" -le "$NOTARB_MAX_MANIFEST" ] || die "the release list is larger than any real one"
+    check_list "$tmp/manifest" "$verifier" "$tmp" ||
+        die "the release list from $NOTARB_BASE was refused: nothing was downloaded, run or installed"
+    version=$(manifest_version "$tmp/signed")
+    [ -n "$version" ] || die "the release list names no version"
+    [ "$(manifest_channel "$tmp/signed")" = "$channel" ] ||
+        die "the release list from $NOTARB_BASE is not the $channel channel's: nothing was downloaded, run or installed"
+    seq=$(manifest_seq "$tmp/signed")
+    is_seq "$seq" || die "the release list names no seq"
+    seq_at_least "$seq" "$floor" ||
+        die "the release list from $NOTARB_BASE is release $seq, older than release $floor this installer knows of: nothing was downloaded, run or installed (if that release came out in the last minutes, run this again shortly)"
+    bin="$HOME/.notarb/bin"
+    if [ -z "$switch" ] && [ -e "$bin/$prog.seq" ]; then
+        had=$(seq_in "$bin/$prog.seq") || die "$bin/$prog.seq is damaged: remove it, then run this again"
+        seq_at_least "$seq" "$had" ||
+            die "the release list from $NOTARB_BASE is release $seq, older than release $had installed here: nothing was downloaded, run or installed"
+    fi
+    line=$(pick_line "$tmp/signed" "$os" "$arch" "$cpu") || die "$prog $version has no build for $os $arch${cpu:+ v$cpu}"
+    level=${line%% *}
+    rest=${line#* }
+    size=${rest%% *}
+    sha=${rest#* }
+    name=$(build_name "$os" "$arch" "$level")
+    if [ -n "$code" ] && [ -e "$bin/notarb" ]; then
+        if [ "$(sha256_of "$bin/notarb" 2>/dev/null || true)" = "$sha" ]; then
+            say "notarb $version is installed here already"
+        else
+            say "updating the notarb installed here"
+            "$bin/notarb" update || die "the notarb installed here did not update: not logged in"
+            # its update fetched the list again and held it to its own record alone; the host could answer that fetch with an older list
+            want=$(floor_for "$("$bin/notarb" version)") ||
+                die "the notarb installed here is not one this installer knows a release of: not logged in"
+            now=$(seq_in "$bin/notarb.seq" 2>/dev/null) ||
+                die "the notarb installed here did not record the release it is: not logged in"
+            seq_at_least "$now" "$want" ||
+                die "the notarb installed here is release $now, older than release $want this installer knows of: not logged in (if that release came out in the last minutes, run this again shortly)"
+        fi
+        log_in "$bin/notarb" "$code"
+    fi
+
+    say "downloading $prog $version for $os $arch${cpu:+ (this CPU: x86-64 v$cpu)}"
+    # the path is made from the signed seq and version (release::Program::build_path): one URL is one set of bytes forever (#31)
+    fetch "$NOTARB_BASE/$base/$version/$seq/$name" "$tmp/notarb" "$size" || die "could not fetch $name"
+    [ "$(wc -c <"$tmp/notarb" | tr -d ' ')" = "$size" ] || die "$name is not the size the release list says"
+    got=$(sha256_of "$tmp/notarb") || die "no sha256sum or shasum to check the download with"
+    [ "$got" = "$sha" ] || die "$name is not the build the release list names"
+    chmod 755 "$tmp/notarb"
+    case "$("$tmp/notarb" version)" in
+        "$prog $version "*) ;;
+        *) die "the downloaded build is not $prog $version" ;;
+    esac
+    "$tmp/notarb" update --check --from "$NOTARB_BASE" || die "$prog refused the release list: nothing was installed"
+    if [ -n "$switch" ]; then
+        # it says what it did or why not; the Java NotArb's folder keeps its own record of the release (notarb.seq)
+        ran=0
+        "$tmp/notarb" switch-from-java --seq "$seq" || ran=$?
+        exit "$ran"
+    fi
+
+    mkdir -p "$bin"
+    chmod 700 "$HOME/.notarb" "$bin"
+    # written beside notarb under a name of its own, then renamed over it: a move from the temp folder is a copy when the two are on
+    # different disks, and one cut short would leave notarb itself part-written (notarb-pub #29)
+    part=$(mktemp "$bin/.$prog.XXXXXX") || die "could not write in $bin: nothing was installed"
+    if ! { cp "$tmp/notarb" "$part" && chmod 755 "$part" && printf '%s\n' "$seq" >"$bin/$prog.seq.new"; }; then
+        die "could not write $prog $version in $bin: nothing was installed"
+    fi
+    # on the disk before either name moves, so a crash never leaves a name over bytes that never landed
+    sync
+    mv -f "$part" "$bin/$prog" || die "could not put $prog $version in place in $bin: the $prog there is unchanged"
+    # the binary first: a seq above the build in place would hold its own release back from it
+    mv -f "$bin/$prog.seq.new" "$bin/$prog.seq" || die "$prog $version is installed, but its release could not be recorded in $bin/$prog.seq"
+    rc=$(add_to_path "$HOME" "${SHELL:-sh}")
+    say "installed $HOME/.notarb/bin/$prog (use that full path in cron and services)"
+    say "open a new terminal, or run: . \"\$HOME/.notarb/env\"   (added to $rc)"
+    [ -z "$code" ] || log_in "$bin/notarb" "$code"
+}
+
+[ "${NOTARB_INSTALL_TEST:-}" = 1 ] || main "$@"
