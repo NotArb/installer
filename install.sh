@@ -48,13 +48,15 @@ NOTARB_OPTION_WORDS="check details from help link login switch version yes"
 # SETTING: the address people and AIs install from, set here alone: every text of NotArb's that gives it reads this line at its build
 # (release::INSTALL_AT, notarb-pub #158). /unix is this script and /windows install.ps1: each one redirect to its file in NOTARB_BASE
 NOTARB_INSTALL_AT="https://install.notarb.com"
+# the one line that moves a server from the Java NotArb: the line above in this script's header, with --switch (notarb-pub #244, #247)
+NOTARB_SWITCH_LINE="curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL $NOTARB_INSTALL_AT/unix | sh -s -- --switch"
 # SETTING: the operator's publish key, the one key a release list is checked against: notarb's release::PUBLISH_KEY
 # is read from this line; signer/publish-key.sh changes it (notarb-pub #136)
 NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad62aa
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
 # notarb-pub #25)
-NOTARB_MIN_SEQ=5
+NOTARB_MIN_SEQ=6
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
@@ -437,6 +439,14 @@ rc_file() {
     esac
 }
 
+# NOTARB_SWITCH_LINE for the server this script was run for: one in a folder of its own is named in it, as notarb's own switch line names it
+# (switch::unswitched::switch_line)
+switch_line() {
+    word=${NOTARB_HOME:-}
+    case "$word" in *[!A-Za-z0-9/._+-]*) word="'$(printf '%s' "$word" | sed "s/'/'\\\\''/g")'" ;; esac
+    printf '%s\n' "${NOTARB_SWITCH_LINE% | *} | ${word:+NOTARB_HOME=$word }${NOTARB_SWITCH_LINE##* | }"
+}
+
 # ~/.notarb/env, and one marked line sourcing it in the shell's rc (never twice); fish gets its own conf.d file.
 add_to_path() {
     home="$1"
@@ -529,7 +539,11 @@ main() {
     esac
     [ -z "$wrong" ] || die "This installer does not know those words. Nothing was done." "Copy the whole line from the Add Server window and run it again." \
         "it takes --login CODE, --switch, --test and --details"
-    [ -z "$switch" ] || [ "$track" = main ] || die "Switch to the main version first. Nothing was done." "Then move this server with: notarb update --$track"
+    [ -z "$switch" ] || [ "$track" = main ] || die "The move from the Java NotArb is to the main version. Nothing was done." "Run this line, without --$track:
+
+$(switch_line)
+
+Then, for the $track version: notarb update --$track"
     list="$track.txt"
     # one count of numbers runs through every track, and another's newest can be below main's: this copy knows a floor for main alone
     floor=$NOTARB_MIN_SEQ
