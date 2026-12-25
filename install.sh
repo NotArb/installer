@@ -16,8 +16,8 @@
 # Nothing runs until the last line calls main: a download cut short defines functions at most, and runs nothing (T13).
 #
 # With --switch (`... | sh -s -- --switch`, Linux), the checked build is not installed in ~/.notarb: it switches the Java NotArb
-# running on this machine to itself (`notarb switch-from-java`, notarb-pub #54), which keeps the Java NotArb beside it for
-# `notarb back-to-java`, or refuses and changes nothing.
+# running on this machine to itself (`notarb switch-from-java`, notarb-pub #54), or refuses and changes nothing. The Java NotArb is kept
+# beside it only until the new one is connected: then its own files are removed, and there is no way back (#310).
 #
 # Which release: the newest of main, the version everyone is on (main.txt). `--<name>` first (`--test`) asks for the one
 # of that name instead, where there is one, and this machine follows it from then on (notarb.track; notarb-pub #168, #169). A list is
@@ -56,7 +56,7 @@ NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad6
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
 # notarb-pub #25)
-NOTARB_MIN_SEQ=7
+NOTARB_MIN_SEQ=8
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
