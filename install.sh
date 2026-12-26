@@ -56,7 +56,7 @@ NOTARB_PUBLISH_KEY=091ba50850d2f3afc265ce630b24971511df7b394fa954a11a879dac79ad6
 # STEP: the seq of notarb's newest main version when this copy was published, written in by `cargo xtask release` (its
 # <out>/raw/master/install.sh is the copy published). Empty here, in the repository: a copy without its floor installs nothing (D14,
 # notarb-pub #25)
-NOTARB_MIN_SEQ=8
+NOTARB_MIN_SEQ=9
 # LIMIT: release::MAX_MANIFEST, the largest release list notarb accepts
 NOTARB_MAX_MANIFEST=65536
 # LIMIT: the oldest glibc the Linux builds start on (Debian 9's, notarb-pub #135): the one builder/Dockerfile links them against, and
